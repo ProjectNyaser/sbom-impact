@@ -40,3 +40,19 @@
 - OSV-Scanner：https://github.com/google/osv-scanner （离线扫描使用本地 OSV 数据库，初次下载后无需网络）
 - OSV 漏洞数据库：https://osv.dev
 - CycloneDX：https://cyclonedx.org
+
+## 六、实测记录（2026-12-21）
+
+在本机挑了两个真实项目跑现成工具，验证痛点与边界。
+
+| 项目 | 生态 | 工具 | 命令 | 耗时 | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| Files2Picture | npm | npm audit | `npm audit --json` | 8.9 s | 11 个漏洞：4 moderate、7 high；其中 vue 为直接依赖，其余为传递依赖；全部标记 fixAvailable |
+| VoteMiniApp/OptioBackend | pip | pip-audit（uvx） | `pip-audit -r requirements.txt --disable-pip --no-deps --format json` | 3.7 s | 失败：requirements.txt 写的是 `flask>=3.0`，未锁定精确版本，pip-audit 拒绝匹配；默认模式需建临时 venv 并升级 pip，本机也失败了 |
+
+发现：
+
+1. npm audit 单项目就要 8.9 秒，多项目逐个跑更慢；结果只有当前仓库的视角，没有跨项目聚合。
+2. npm audit 给出的 11 个漏洞里 10 个是传递依赖，直接依赖只有 vue 一个。要知道「升级谁」得自己顺着依赖链看。
+3. pip 项目经常不锁精确版本，现成工具会直接卡住。这印证了约束：组件版本只取 lockfile 的精确版本，不猜范围版本。
+4. osv-scanner 本机未安装，未实测。
