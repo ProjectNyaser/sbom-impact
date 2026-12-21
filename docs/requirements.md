@@ -108,3 +108,26 @@ flowchart TD
 | OSV | Open Source Vulnerabilities，Google 维护的开源漏洞数据库，按生态与包名组织 |
 | lockfile | 锁定依赖精确版本的锁文件，如 package-lock.json、pnpm-lock.yaml、requirements.txt |
 | 影响面 | 某个漏洞在多个项目中的分布：哪些项目、哪些组件版本、严重程度与升级目标 |
+
+## 8. 边界与数据约束
+
+| 项 | 约束 |
+| --- | --- |
+| 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`pyproject.toml` |
+| 版本匹配 | 只按 lockfile 中的精确版本匹配，不猜范围版本 |
+| 生态标识 | 使用 OSV 生态名：`npm`、`PyPI` |
+| 漏洞数据 | 本地 OSV 快照，按生态与包名索引 |
+| 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
+| 项目去重 | 同一本地路径只保存一个项目 |
+| 严重级别 | 取 OSV 记录中的 severity / CVSS，缺失标「未知」 |
+| 升级建议 | 取 OSV affected ranges 中高于当前版本的已修复版本 |
+
+## 9. 风险与应对
+
+| 风险 | 影响 | 应对 |
+| --- | --- | --- |
+| OSV 快照体积大 | 本地存储与加载慢 | 只保留 npm 与 PyPI 两个生态的快照，按需加载 |
+| pnpm-lock.yaml 格式版本差异 | 解析失败 | 先支持 lockfileVersion 6 / 9 的常见格式，解析失败给明确错误 |
+| requirements.txt 未锁精确版本 | 无法精确匹配 | 提示用户先锁定版本（pip freeze / pip-compile），MVP 不做依赖解析 |
+| 漏洞记录缺 CVSS | 无法排序 | 标「未知」，不影响展示 |
+| semver 范围判断失误 | 误判受影响 | 用成熟的版本比较库，写单测覆盖边界 |
