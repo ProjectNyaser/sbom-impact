@@ -38,4 +38,11 @@ D5–D6 跑通后回填，预计：
 
 ## 5. 设计约束
 
-D2–D3 定稿后回填：表名、核心字段、API 路径前缀、数据返回约定。
+- 表名：`projects`、`snapshots`、`vulnerability_hits`
+- 核心字段：
+  - `projects`：id, name, path（唯一）, ecosystem（npm / pypi）, created_at
+  - `snapshots`：id, project_id, scanned_at, status（success / failed）, component_count, components_json, error
+  - `vulnerability_hits`：id, snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url
+- API 路径前缀：`/api/v1`
+- 核心接口：`POST/GET /projects`、`DELETE /projects/{id}`、`POST /projects/{id}/scan`、`GET /projects/{id}/snapshots`、`GET /reports/impact`、`GET /reports/vulns/{osv_id}`
+- 数据返回约定：成功直接返回 JSON 对象，列表用 `{"items": [...]}`；错误 `{"detail": "..."}`；时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`
