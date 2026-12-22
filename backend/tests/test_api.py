@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -32,6 +34,9 @@ def test_create_list_and_duplicate_project(client: TestClient, npm_project):
     duplicate = _add_project(client, npm_project)
     assert duplicate.status_code == 409
     assert duplicate.json()["detail"]
+
+    trailing = _add_project(client, f"{npm_project}{os.sep}")
+    assert trailing.status_code == 409
 
     listing = client.get("/api/v1/projects").json()
     assert len(listing["items"]) == 1

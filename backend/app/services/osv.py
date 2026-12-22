@@ -274,14 +274,7 @@ def _load_dir_index(ecosystem: str, directory: str) -> dict[str, list[dict[str, 
     return index
 
 
-def _entries_for(ecosystem: str, name: str) -> list[dict[str, Any]]:
-    pkg = normalize_name(ecosystem, name)
-    conn = _open_index(ecosystem)
-    if conn is not None:
-        try:
-            return _lookup_index(conn, pkg)
-        finally:
-            conn.close()
+def _fallback_entries(ecosystem: str, pkg: str) -> list[dict[str, Any]]:
     directory = _ecosystem_dir(ecosystem)
     if directory is None:
         return []
@@ -292,30 +285,41 @@ def match_components(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Match SBOM components against the local OSV snapshot."""
     hits: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str]] = set()
-    for comp in components:
-        name = comp.get("name")
-        version = comp.get("version")
-        ecosystem = comp.get("ecosystem")
-        if not name or not version or ecosystem not in ("npm", "pypi"):
-            continue
-        for entry in _entries_for(ecosystem, name):
-            affected, fixed = _match(version, ecosystem, entry["ranges"], entry["versions"])
-            if not affected:
+    connections: dict[str, sqlite3.Connection | None] = {}
+    try:
+        for comp in components:
+            name = comp.get("name")
+            version = comp.get("version")
+            ecosystem = comp.get("ecosystem")
+            if not name or not version or ecosystem not in ("npm", "pypi"):
                 continue
-            key = (name, version, ecosystem, entry["osv_id"])
-            if key in seen:
-                continue
-            seen.add(key)
-            hits.append(
-                {
-                    "component_name": name,
-                    "component_version": version,
-                    "ecosystem": ecosystem,
-                    "osv_id": entry["osv_id"],
-                    "summary": entry["summary"],
-                    "severity": entry["severity"],
-                    "fixed_version": fixed,
-                    "osv_url": entry["url"],
-                }
-            )
+            if ecosystem not in connections:
+                connections[ecosystem] = _open_index(ecosystem)
+            conn = connections[ecosystem]
+            pkg = normalize_name(ecosystem, name)
+            entries = _lookup_index(conn, pkg) if conn is not None else _fallback_entries(ecosystem, pkg)
+            for entry in entries:
+                affected, fixed = _match(version, ecosystem, entry["ranges"], entry["versions"])
+                if not affected:
+                    continue
+                key = (name, version, ecosystem, entry["osv_id"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                hits.append(
+                    {
+                        "component_name": name,
+                        "component_version": version,
+                        "ecosystem": ecosystem,
+                        "osv_id": entry["osv_id"],
+                        "summary": entry["summary"],
+                        "severity": entry["severity"],
+                        "fixed_version": fixed,
+                        "osv_url": entry["url"],
+                    }
+                )
+    finally:
+        for conn in connections.values():
+            if conn is not None:
+                conn.close()
     return hits

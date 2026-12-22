@@ -28,10 +28,11 @@ def create_project(payload: ProjectCreate):
         raise HTTPException(status_code=400, detail="路径不存在")
     if not target.is_dir():
         raise HTTPException(status_code=400, detail="路径不是目录")
-    if models.get_project_by_path(path):
+    resolved = str(target.resolve())
+    if models.get_project_by_path(resolved):
         raise HTTPException(status_code=409, detail="该项目路径已存在")
     name = (payload.name or "").strip() or target.name
-    return models.create_project(name, path, payload.ecosystem)
+    return models.create_project(name, resolved, payload.ecosystem)
 
 
 @router.get("/projects")
