@@ -179,14 +179,14 @@ onBeforeUnmount(() => {
   <p v-if="projectsError" class="alert alert-error" role="alert">{{ projectsError }}</p>
   <p v-if="error" class="alert alert-error" role="alert">{{ error }}</p>
 
-  <p v-if="loading" class="muted">正在加载报告…</p>
+  <p v-if="loading && !items.length" class="muted">正在加载报告…</p>
 
-  <div v-else-if="!items.length" class="empty">
+  <div v-else-if="!error && !items.length" class="empty">
     <p class="empty-title">当前筛选条件下没有漏洞记录</p>
     <p class="muted">请调整筛选条件；若尚未扫描，请先在项目列表页添加项目并点击「扫描」。</p>
   </div>
 
-  <ul v-else class="vuln-list">
+  <ul v-else-if="items.length" class="vuln-list">
     <li v-for="item in items" :key="item.osv_id" class="vuln-item" :class="{ expanded: expandedId === item.osv_id }">
       <button
         class="vuln-head"
