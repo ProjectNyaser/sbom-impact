@@ -570,6 +570,12 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.stat-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
 .sev-dist {
   display: flex;
   flex-wrap: wrap;

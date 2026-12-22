@@ -17,7 +17,7 @@ const expandedId = ref('')
 const details = reactive({})
 
 let requestSeq = 0
-let textTimer = null
+let loadTimer = null
 
 async function loadReport() {
   const seq = ++requestSeq
@@ -55,6 +55,11 @@ const severityBreakdown = computed(() => {
   return keys.map((key) => ({ key, label: severityLabel(key), count: counts[key] }))
 })
 
+function scheduleLoad(delay) {
+  clearTimeout(loadTimer)
+  loadTimer = setTimeout(loadReport, delay)
+}
+
 function resetFilters() {
   filters.project_id = ''
   filters.severity = ''
@@ -82,15 +87,14 @@ async function toggleDetail(item) {
 watch(
   () => [filters.project_id, filters.severity],
   () => {
-    loadReport()
+    scheduleLoad(0)
   },
 )
 
 watch(
   () => [filters.osv_id, filters.component],
   () => {
-    clearTimeout(textTimer)
-    textTimer = setTimeout(loadReport, 300)
+    scheduleLoad(300)
   },
 )
 
@@ -105,7 +109,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  clearTimeout(textTimer)
+  clearTimeout(loadTimer)
 })
 </script>
 
@@ -113,7 +117,7 @@ onBeforeUnmount(() => {
   <section class="page-head">
     <div>
       <h1>影响面报告</h1>
-      <p class="muted">汇总各项目最新快照中的漏洞命中，按严重级别排序。</p>
+      <p class="muted">汇总各项目最新快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。</p>
     </div>
   </section>
 
@@ -121,14 +125,17 @@ onBeforeUnmount(() => {
     <div class="stat">
       <span class="stat-label">受影响项目</span>
       <span class="stat-value">{{ summary.projects }}</span>
+      <span class="stat-hint">最新快照中有漏洞命中的项目</span>
     </div>
     <div class="stat">
       <span class="stat-label">受影响组件</span>
       <span class="stat-value">{{ summary.components }}</span>
+      <span class="stat-hint">有漏洞命中的去重组件（项目 + 名称 + 版本）</span>
     </div>
     <div class="stat">
       <span class="stat-label">漏洞数</span>
       <span class="stat-value">{{ summary.vulnerabilities }}</span>
+      <span class="stat-hint">按 OSV ID 去重</span>
     </div>
     <div class="stat stat-wide">
       <span class="stat-label">按严重级别</span>
