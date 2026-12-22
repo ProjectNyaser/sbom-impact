@@ -493,6 +493,15 @@ select {
   background: var(--surface-muted);
   border-radius: var(--radius-sm);
   padding: 6px 8px;
+}
+
+.path-text {
+  display: inline;
+}
+
+.path-seg {
+  display: inline-block;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 

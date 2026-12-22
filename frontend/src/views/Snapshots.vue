@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { listProjects, listSnapshots } from '../api.js'
+import PathText from '../components/PathText.vue'
 import { formatTime, statusClass, statusLabel } from '../format.js'
 
 const route = useRoute()
@@ -44,12 +45,12 @@ watch(projectId, load)
       <h1>{{ project ? project.name : `项目 #${projectId}` }}</h1>
       <p v-if="project" class="muted snapshots-sub">
         <span class="badge badge-eco">{{ project.ecosystem }}</span>
-        <span class="path-inline" :title="project.path">{{ project.path }}</span>
+        <span class="path-inline" :title="project.path"><PathText :path="project.path" /></span>
       </p>
     </div>
   </section>
 
-  <p v-if="error" class="alert alert-error" role="alert">{{ error }}</p>
+  <p v-if="error && !notFound" class="alert alert-error" role="alert">{{ error }}</p>
 
   <p v-if="loading" class="muted">正在加载快照历史…</p>
 

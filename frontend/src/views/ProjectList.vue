@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { createProject, deleteProject, listProjects, scanProject } from '../api.js'
+import PathText from '../components/PathText.vue'
 import { formatTime, statusClass, statusLabel } from '../format.js'
 
 const projects = ref([])
@@ -156,7 +157,7 @@ onMounted(load)
 
   <p v-if="loading && !projects.length" class="muted">正在加载项目…</p>
 
-  <div v-else-if="!projects.length" class="empty">
+  <div v-else-if="!loading && !loadError && !projects.length" class="empty">
     <p class="empty-title">还没有接入任何项目</p>
     <p class="muted">
       在上方填写本地项目路径并选择生态（npm / pip），添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。
@@ -169,7 +170,7 @@ onMounted(load)
         <h3 class="card-title">{{ project.name }}</h3>
         <span class="badge badge-eco">{{ project.ecosystem }}</span>
       </header>
-      <p class="path" :title="project.path">{{ project.path }}</p>
+      <p class="path" :title="project.path"><PathText :path="project.path" /></p>
 
       <dl class="meta">
         <div>
