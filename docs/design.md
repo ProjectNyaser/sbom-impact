@@ -46,6 +46,8 @@ flowchart LR
 | --- | --- | --- |
 | sbom | `services/sbom.py` | 解析 `package-lock.json`、`pnpm-lock.yaml`、`requirements.txt`、`uv.lock`、`pyproject.toml`，生成 CycloneDX JSON |
 | osv | `services/osv.py` | 加载本地 OSV 快照（优先读 SQLite 紧凑索引，缺失时回退扫描原始 JSON），按生态与包名索引，按版本范围判断是否命中 |
+| osv_index | `services/osv_index.py` | 把原始 OSV 快照编译成紧凑 SQLite 索引（由 `scripts/build_osv_index.py` 调用） |
+| severity | `services/severity.py` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
 | report | `services/report.py` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
 
 ## 3. 核心数据库表结构与 ER 图
