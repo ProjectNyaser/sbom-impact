@@ -114,6 +114,7 @@ def test_requirements_keeps_only_exact_pins(tmp_path: Path):
                 "flask==3.0.3",
                 "requests>=2.31",
                 "uvicorn[standard]==0.30.1  # inline comment",
+                "click==8.1.7; python_version >= '3.8'",
                 "-r base.txt",
                 "git+https://example.com/repo.git",
                 "pkg @ https://example.com/pkg.whl",
@@ -124,7 +125,7 @@ def test_requirements_keeps_only_exact_pins(tmp_path: Path):
 
     components = sbom.parse_components(str(tmp_path), "pypi")
 
-    assert _names(components) == {("flask", "3.0.3"), ("uvicorn", "0.30.1")}
+    assert _names(components) == {("flask", "3.0.3"), ("uvicorn", "0.30.1"), ("click", "8.1.7")}
     assert all(c["ecosystem"] == "pypi" for c in components)
     assert all(c["purl"].startswith("pkg:pypi/") for c in components)
 

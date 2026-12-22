@@ -206,6 +206,28 @@ def test_report_combined_filters_and_unknown_project(client: TestClient, npm_pro
     }
 
 
+def test_scan_after_project_dir_removed_records_failure(client: TestClient, npm_project):
+    project = _add_project(client, npm_project).json()
+    for child in npm_project.iterdir():
+        child.unlink()
+    npm_project.rmdir()
+
+    scan = client.post(f"/api/v1/projects/{project['id']}/scan").json()
+    assert scan["status"] == "failed"
+    assert scan["error"] == "路径不存在"
+    assert scan["warning"] is None
+
+    snapshots = client.get(f"/api/v1/projects/{project['id']}/snapshots").json()["items"]
+    assert len(snapshots) == 1
+    assert snapshots[0]["status"] == "failed"
+
+
+def test_create_project_blank_name_falls_back_to_directory(client: TestClient, npm_project):
+    response = _add_project(client, npm_project, name="   ")
+    assert response.status_code == 201
+    assert response.json()["name"] == npm_project.name
+
+
 def test_scan_and_snapshots_404(client: TestClient):
     assert client.post("/api/v1/projects/999/scan").status_code == 404
     assert client.get("/api/v1/projects/999/snapshots").status_code == 404
