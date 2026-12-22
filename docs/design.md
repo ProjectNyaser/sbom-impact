@@ -227,6 +227,7 @@ erDiagram
 - 扫描失败（路径不存在、lockfile 解析失败）仍返回 200，`status: "failed"` 并带 `error`。
 - 本地 OSV 快照缺失时扫描仍返回 200，`status: "success"`、`vuln_count: 0`，`warning` 提示先准备 OSV 快照。
 - 时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`。
+- 影响面报告的 `summary` 只统计当前筛选结果：`projects` 为有命中的项目数，`components` 为有命中的去重组件数（项目 + 组件名 + 版本），`vulnerabilities` 为按 OSV ID 去重的漏洞数。
 
 ## 5. 关键设计决策
 

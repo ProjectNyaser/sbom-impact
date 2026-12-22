@@ -180,6 +180,32 @@ def test_scan_without_osv_snapshot_warns(client: TestClient, npm_project, tmp_pa
     assert report["summary"]["vulnerabilities"] == 0
 
 
+def test_report_combined_filters_and_unknown_project(client: TestClient, npm_project, pypi_project):
+    npm = _add_project(client, npm_project).json()
+    pypi = _add_project(client, pypi_project, ecosystem="pypi").json()
+    client.post(f"/api/v1/projects/{npm['id']}/scan")
+    client.post(f"/api/v1/projects/{pypi['id']}/scan")
+
+    combo = client.get(
+        "/api/v1/reports/impact",
+        params={"project_id": npm["id"], "severity": "HIGH"},
+    ).json()
+    assert [item["osv_id"] for item in combo["items"]] == ["GHSA-test-lodash"]
+    assert combo["summary"] == {
+        "projects": 1,
+        "components": 1,
+        "vulnerabilities": 1,
+        "by_severity": {"high": 1},
+    }
+
+    unknown_project = client.get("/api/v1/reports/impact", params={"project_id": 9999})
+    assert unknown_project.status_code == 200
+    assert unknown_project.json() == {
+        "summary": {"projects": 0, "components": 0, "vulnerabilities": 0, "by_severity": {}},
+        "items": [],
+    }
+
+
 def test_scan_and_snapshots_404(client: TestClient):
     assert client.post("/api/v1/projects/999/scan").status_code == 404
     assert client.get("/api/v1/projects/999/snapshots").status_code == 404
