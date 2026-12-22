@@ -10,6 +10,7 @@ dependencies = [
     "semver>=3.0",
     "packaging>=24.0",
     "pyyaml>=6.0",
+    "cvss>=3.0",
 ]
 
 [dependency-groups]

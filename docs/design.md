@@ -44,8 +44,8 @@ flowchart LR
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
-| sbom | `services/sbom.py` | 解析 `package-lock.json`、`pnpm-lock.yaml`、`requirements.txt`、`pyproject.toml`，生成 CycloneDX JSON |
-| osv | `services/osv.py` | 加载本地 OSV 快照，按生态与包名索引，按版本范围判断是否命中 |
+| sbom | `services/sbom.py` | 解析 `package-lock.json`、`pnpm-lock.yaml`、`requirements.txt`、`uv.lock`、`pyproject.toml`，生成 CycloneDX JSON |
+| osv | `services/osv.py` | 加载本地 OSV 快照（优先读 SQLite 紧凑索引，缺失时回退扫描原始 JSON），按生态与包名索引，按版本范围判断是否命中 |
 | report | `services/report.py` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
 
 ## 3. 核心数据库表结构与 ER 图
