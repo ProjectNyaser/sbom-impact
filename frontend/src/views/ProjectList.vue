@@ -54,6 +54,12 @@ async function submitForm() {
   }
 }
 
+function alertClass(type) {
+  if (type === 'error') return 'alert-error'
+  if (type === 'warn') return 'alert-warn'
+  return 'alert-success'
+}
+
 async function handleScan(project) {
   if (scanning[project.id]) return
   scanning[project.id] = true
@@ -66,10 +72,10 @@ async function handleScan(project) {
         text: `扫描失败：${result.error || '未知原因'}`,
       }
     } else if (result) {
-      scanMessages[project.id] = {
-        type: 'success',
-        text: `扫描完成：${result.component_count} 个组件，${result.vuln_count} 个漏洞命中`,
-      }
+      const summary = `扫描完成：${result.component_count} 个组件，${result.vuln_count} 个漏洞命中`
+      scanMessages[project.id] = result.warning
+        ? { type: 'warn', text: `${summary}；${result.warning}` }
+        : { type: 'success', text: summary }
     }
     await load()
   } catch (err) {
@@ -192,7 +198,7 @@ onMounted(load)
       <p
         v-if="scanMessages[project.id]"
         class="alert"
-        :class="scanMessages[project.id].type === 'error' ? 'alert-error' : 'alert-success'"
+        :class="alertClass(scanMessages[project.id].type)"
         role="status"
       >
         {{ scanMessages[project.id].text }}

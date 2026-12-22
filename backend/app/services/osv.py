@@ -53,6 +53,14 @@ def index_path(ecosystem: str) -> Path:
     return index_root() / _INDEX_FILES[ecosystem]
 
 
+def snapshot_available(ecosystem: str) -> bool:
+    """True when an index or raw snapshot directory for the ecosystem exists."""
+    if index_path(ecosystem).exists():
+        return True
+    directory = _ecosystem_dir(ecosystem)
+    return bool(directory and any(directory.glob("*.json")))
+
+
 def normalize_name(ecosystem: str, name: str) -> str:
     """Normalize a package name for lookup.
 

@@ -431,6 +431,12 @@ select {
   border-color: #a7e3bd;
 }
 
+.alert-warn {
+  color: #92400e;
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
 .empty {
   padding: 36px 20px;
   text-align: center;

@@ -23,11 +23,14 @@ class ProjectCreate(BaseModel):
 @router.post("/projects", status_code=201)
 def create_project(payload: ProjectCreate):
     path = payload.path.strip()
-    if not path or not Path(path).exists():
+    target = Path(path) if path else None
+    if not path or not target.exists():
         raise HTTPException(status_code=400, detail="路径不存在")
+    if not target.is_dir():
+        raise HTTPException(status_code=400, detail="路径不是目录")
     if models.get_project_by_path(path):
         raise HTTPException(status_code=409, detail="该项目路径已存在")
-    name = (payload.name or "").strip() or Path(path).name
+    name = (payload.name or "").strip() or target.name
     return models.create_project(name, path, payload.ecosystem)
 
 
@@ -58,9 +61,15 @@ def scan_project(project_id: int):
             "component_count": 0,
             "vuln_count": 0,
             "error": str(exc),
+            "warning": None,
         }
     snapshot = models.create_snapshot(project_id, "success", components)
-    hits = osv.match_components(components)
+    warning: str | None = None
+    if osv.snapshot_available(project["ecosystem"]):
+        hits = osv.match_components(components)
+    else:
+        hits = []
+        warning = "本地 OSV 快照缺失，请先准备 OSV 快照；本次未执行漏洞匹配"
     models.add_hits(snapshot["id"], hits)
     return {
         "snapshot_id": snapshot["id"],
@@ -68,6 +77,7 @@ def scan_project(project_id: int):
         "component_count": len(components),
         "vuln_count": len(hits),
         "error": None,
+        "warning": warning,
     }
 
 

@@ -55,3 +55,4 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - API 路径前缀：`/api/v1`
 - 核心接口：`POST/GET /projects`、`DELETE /projects/{id}`、`POST /projects/{id}/scan`、`GET /projects/{id}/snapshots`、`GET /reports/impact`、`GET /reports/vulns/{osv_id}`
 - 数据返回约定：成功直接返回 JSON 对象，列表用 `{"items": [...]}`；错误 `{"detail": "..."}`；时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`
+- 扫描接口：`warning` 非空时表示本次未做漏洞匹配（如本地 OSV 快照缺失）

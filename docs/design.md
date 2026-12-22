@@ -184,7 +184,8 @@ erDiagram
   "status": "success",
   "component_count": 120,
   "vuln_count": 11,
-  "error": null
+  "error": null,
+  "warning": null
 }
 ```
 
@@ -222,6 +223,7 @@ erDiagram
 - 成功：直接返回 JSON 对象；列表统一用 `{"items": [...]}`。
 - 失败：`{"detail": "错误说明"}`，状态码用 FastAPI 默认（400 / 404 / 409 / 422）。
 - 扫描失败（路径不存在、lockfile 解析失败）仍返回 200，`status: "failed"` 并带 `error`。
+- 本地 OSV 快照缺失时扫描仍返回 200，`status: "success"`、`vuln_count: 0`，`warning` 提示先准备 OSV 快照。
 - 时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`。
 
 ## 5. 关键设计决策

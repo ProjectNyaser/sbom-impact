@@ -47,6 +47,12 @@ def test_create_project_validation(client: TestClient, tmp_path):
     assert missing.status_code == 400
     assert "detail" in missing.json()
 
+    not_a_dir = tmp_path / "package.json"
+    not_a_dir.write_text("{}", encoding="utf-8")
+    file_path = _add_project(client, not_a_dir)
+    assert file_path.status_code == 400
+    assert "目录" in file_path.json()["detail"]
+
     bad_eco = client.post("/api/v1/projects", json={"path": str(tmp_path), "ecosystem": "cargo"})
     assert bad_eco.status_code == 422
 
@@ -151,6 +157,22 @@ def test_repeated_scans_keep_history_and_report_uses_latest(client: TestClient, 
     assert report["summary"]["components"] == 2
     affected = {item["osv_id"]: item["affected"] for item in report["items"]}
     assert len(affected["GHSA-test-lodash"]) == 1
+
+
+def test_scan_without_osv_snapshot_warns(client: TestClient, npm_project, tmp_path, monkeypatch):
+    monkeypatch.setenv("OSV_SNAPSHOT_DIR", str(tmp_path / "no-snapshot"))
+    monkeypatch.setenv("OSV_INDEX_DIR", str(tmp_path / "no-index"))
+    project = _add_project(client, npm_project).json()
+
+    scan = client.post(f"/api/v1/projects/{project['id']}/scan").json()
+    assert scan["status"] == "success"
+    assert scan["component_count"] == 3
+    assert scan["vuln_count"] == 0
+    assert scan["error"] is None
+    assert "OSV 快照" in scan["warning"]
+
+    report = client.get("/api/v1/reports/impact").json()
+    assert report["summary"]["vulnerabilities"] == 0
 
 
 def test_scan_and_snapshots_404(client: TestClient):
