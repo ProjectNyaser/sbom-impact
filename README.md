@@ -58,20 +58,26 @@ sbom-impact/
 先 dot-source `E:\Hanako\Workspace\.agents\agent-profile.ps1` 激活 node / pnpm / uv。
 
 ```powershell
-# 一次性：准备 OSV 本地快照后生成紧凑索引
+# 0) 每个新终端先激活环境
+. E:\Hanako\Workspace\.agents\agent-profile.ps1
+
+# 1) 一次性：用本地 OSV 快照生成紧凑索引（npm 约 4–5 分钟，PyPI 约 30 秒）
 $env:OSV_SNAPSHOT_DIR = 'E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot'
 cd backend
 uv sync
 uv run python scripts/build_osv_index.py
 
-# 后端（127.0.0.1:8000）
+# 2) 后端（127.0.0.1:8000，单独开一个终端）
 $env:OSV_SNAPSHOT_DIR = 'E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot'
+cd backend
 uv run uvicorn app.main:app --reload
 
-# 前端（127.0.0.1:5173，/api 代理到 8000）
+# 3) 前端（127.0.0.1:5173，/api 代理到 127.0.0.1:8000，另开一个终端）
 cd frontend
 pnpm install
 pnpm dev
 ```
 
-测试：`cd backend && uv run pytest`；前端构建：`cd frontend && pnpm build`。
+- 数据库默认写到仓库根目录的 `data/sbom_impact.db`（不入库），可用 `DATABASE_URL=sqlite:///...` 覆盖。
+- 索引默认写到快照目录同级的 `osv-index/`（不入库），可用 `OSV_INDEX_DIR` 或脚本的 `--index-dir` 覆盖。
+- 测试：`cd backend && uv run pytest`；前端构建：`cd frontend && pnpm build`。
