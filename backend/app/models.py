@@ -51,30 +51,19 @@ def get_project_by_path(path: str) -> dict[str, Any] | None:
 def list_projects() -> list[dict[str, Any]]:
     conn = connect()
     try:
-        rows = conn.execute("SELECT * FROM projects ORDER BY id").fetchall()
-        result: list[dict[str, Any]] = []
-        for row in rows:
-            project = dict(row)
-            latest = conn.execute(
-                "SELECT id, scanned_at, status, component_count FROM snapshots "
-                "WHERE project_id = ? ORDER BY id DESC LIMIT 1",
-                (project["id"],),
-            ).fetchone()
-            if latest:
-                project["last_scan_at"] = latest["scanned_at"]
-                project["last_status"] = latest["status"]
-                project["component_count"] = latest["component_count"]
-                project["vuln_count"] = conn.execute(
-                    "SELECT COUNT(*) FROM vulnerability_hits WHERE snapshot_id = ?",
-                    (latest["id"],),
-                ).fetchone()[0]
-            else:
-                project["last_scan_at"] = None
-                project["last_status"] = None
-                project["component_count"] = 0
-                project["vuln_count"] = 0
-            result.append(project)
-        return result
+        rows = conn.execute(
+            "SELECT p.id, p.name, p.path, p.ecosystem, p.created_at, "
+            "s.scanned_at AS last_scan_at, "
+            "s.status AS last_status, "
+            "COALESCE(s.component_count, 0) AS component_count, "
+            "COALESCE((SELECT COUNT(*) FROM vulnerability_hits h WHERE h.snapshot_id = s.id), 0) AS vuln_count "
+            "FROM projects p "
+            "LEFT JOIN snapshots s ON s.id = ("
+            "SELECT MAX(id) FROM snapshots WHERE project_id = p.id"
+            ") "
+            "ORDER BY p.id"
+        ).fetchall()
+        return [dict(row) for row in rows]
     finally:
         conn.close()
 

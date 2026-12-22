@@ -206,6 +206,54 @@ def test_report_combined_filters_and_unknown_project(client: TestClient, npm_pro
     }
 
 
+def test_list_projects_summary_uses_latest_snapshot_in_id_order(client: TestClient, npm_project, tmp_path):
+    second_npm = tmp_path / "second-npm"
+    second_npm.mkdir()
+    (second_npm / "package-lock.json").write_bytes((npm_project / "package-lock.json").read_bytes())
+    unpinned = tmp_path / "unpinned"
+    unpinned.mkdir()
+    (unpinned / "requirements.txt").write_text("flask>=3.0\n", encoding="utf-8")
+
+    first = _add_project(client, npm_project).json()
+    second = _add_project(client, unpinned, ecosystem="pypi").json()
+    third = _add_project(client, second_npm, name="Second NPM").json()
+
+    client.post(f"/api/v1/projects/{first['id']}/scan")
+    client.post(f"/api/v1/projects/{first['id']}/scan")
+    client.post(f"/api/v1/projects/{second['id']}/scan")
+    client.post(f"/api/v1/projects/{third['id']}/scan")
+
+    items = client.get("/api/v1/projects").json()["items"]
+    assert [item["id"] for item in items] == [first["id"], second["id"], third["id"]]
+    assert list(items[0].keys()) == [
+        "id",
+        "name",
+        "path",
+        "ecosystem",
+        "created_at",
+        "last_scan_at",
+        "last_status",
+        "component_count",
+        "vuln_count",
+    ]
+
+    latest_first = client.get(f"/api/v1/projects/{first['id']}/snapshots").json()["items"][0]
+    assert items[0]["last_scan_at"] == latest_first["scanned_at"]
+    assert items[0]["last_status"] == "success"
+    assert items[0]["component_count"] == 3
+    assert items[0]["vuln_count"] == 2
+
+    assert items[1]["last_status"] == "failed"
+    assert items[1]["last_scan_at"] is not None
+    assert items[1]["component_count"] == 0
+    assert items[1]["vuln_count"] == 0
+
+    assert items[2]["name"] == "Second NPM"
+    assert items[2]["last_status"] == "success"
+    assert items[2]["component_count"] == 3
+    assert items[2]["vuln_count"] == 2
+
+
 def test_scan_after_project_dir_removed_records_failure(client: TestClient, npm_project):
     project = _add_project(client, npm_project).json()
     for child in npm_project.iterdir():
