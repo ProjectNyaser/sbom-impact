@@ -18,8 +18,9 @@ def _collect(project_id: int | None, severity: str | None, osv_id: str | None, c
 
     grouped: dict[str, dict[str, Any]] = {}
     seen: set[tuple[int, str, str, str]] = set()
+    severity_filter = severity.lower() if severity else None
     for hit in hits:
-        if severity and hit["severity"] != severity:
+        if severity_filter and (hit["severity"] or "unknown").lower() != severity_filter:
             continue
         if osv_id and hit["osv_id"] != osv_id:
             continue
