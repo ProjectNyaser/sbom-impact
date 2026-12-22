@@ -54,8 +54,10 @@ def index_path(ecosystem: str) -> Path:
 
 
 def snapshot_available(ecosystem: str) -> bool:
-    """True when an index or raw snapshot directory for the ecosystem exists."""
-    if index_path(ecosystem).exists():
+    """True when a readable index or raw snapshot directory for the ecosystem exists."""
+    conn = _open_index(ecosystem)
+    if conn is not None:
+        conn.close()
         return True
     directory = _ecosystem_dir(ecosystem)
     return bool(directory and any(directory.glob("*.json")))

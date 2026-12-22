@@ -31,7 +31,7 @@ def create_project(payload: ProjectCreate):
     resolved = str(target.resolve())
     if models.get_project_by_path(resolved):
         raise HTTPException(status_code=409, detail="该项目路径已存在")
-    name = (payload.name or "").strip() or target.name
+    name = (payload.name or "").strip() or target.name or resolved
     return models.create_project(name, resolved, payload.ecosystem)
 
 
@@ -64,13 +64,13 @@ def scan_project(project_id: int):
             "error": str(exc),
             "warning": None,
         }
-    snapshot = models.create_snapshot(project_id, "success", components)
     warning: str | None = None
     if osv.snapshot_available(project["ecosystem"]):
         hits = osv.match_components(components)
     else:
         hits = []
         warning = "本地 OSV 快照缺失，请先准备 OSV 快照；本次未执行漏洞匹配"
+    snapshot = models.create_snapshot(project_id, "success", components)
     models.add_hits(snapshot["id"], hits)
     return {
         "snapshot_id": snapshot["id"],

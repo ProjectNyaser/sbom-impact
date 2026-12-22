@@ -88,6 +88,23 @@ def test_stale_index_format_is_ignored(osv_index):
     assert [h["osv_id"] for h in hits] == ["GHSA-test-lodash"]
 
 
+def test_snapshot_available_requires_readable_index_or_raw_dir(osv_index, tmp_path, monkeypatch):
+    assert osv.snapshot_available("npm") is True
+
+    # Drop the raw snapshot; only the index remains, so availability follows the index.
+    monkeypatch.setenv("OSV_SNAPSHOT_DIR", str(tmp_path / "gone"))
+    monkeypatch.setenv("OSV_INDEX_DIR", str(tmp_path / "osv-index"))
+    assert osv.snapshot_available("npm") is True
+    assert osv.snapshot_available("pypi") is True
+
+    conn = sqlite3.connect(osv.index_path("npm"))
+    conn.execute("UPDATE meta SET value = '0' WHERE key = 'format_version'")
+    conn.commit()
+    conn.close()
+    assert osv.snapshot_available("npm") is False
+    assert osv.snapshot_available("pypi") is True
+
+
 def test_missing_snapshot_and_index_returns_no_hits(tmp_path, monkeypatch):
     monkeypatch.setenv("OSV_SNAPSHOT_DIR", str(tmp_path / "missing"))
     monkeypatch.setenv("OSV_INDEX_DIR", str(tmp_path / "missing-index"))
@@ -178,6 +195,12 @@ def test_severity_prefers_database_specific_then_cvss():
     )
     assert severity_from_record({"severity": [{"type": "CVSS_V3", "score": "not-a-vector"}]}) == "unknown"
     assert severity_from_record({}) == "unknown"
+    assert (
+        severity_from_record(
+            {"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"}]}
+        )
+        == "unknown"
+    )
 
 
 def test_index_build_skips_foreign_ecosystem_records(tmp_path):

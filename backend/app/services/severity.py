@@ -7,7 +7,8 @@ from typing import Any
 from cvss import CVSS2, CVSS3, CVSS4
 
 _RATING_MAP = {
-    "none": "none",
+    # CVSS 0.0 ("none") is not one of the five report levels; fold it into unknown.
+    "none": "unknown",
     "low": "low",
     "medium": "moderate",
     "moderate": "moderate",
