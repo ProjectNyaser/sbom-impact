@@ -90,14 +90,27 @@ def _parse_package_lock(lock: Path) -> list[dict[str, Any]]:
 
 
 def _split_pnpm_key(key: str) -> tuple[str, str] | None:
+    """Split pnpm lock keys in both `name@version` and v6 `/name/version` forms."""
     key = key.lstrip("/").split("(", 1)[0]
+    if not key:
+        return None
     if key.startswith("@"):
         idx = key.find("@", 1)
-    else:
-        idx = key.find("@")
-    if idx <= 0:
+        if idx > 0:
+            return key[:idx], key[idx + 1 :]
+        if "/" in key:
+            name, _, version = key.rpartition("/")
+            if name and version:
+                return name, version
         return None
-    return key[:idx], key[idx + 1 :]
+    idx = key.find("@")
+    if idx > 0:
+        return key[:idx], key[idx + 1 :]
+    if "/" in key:
+        name, _, version = key.rpartition("/")
+        if name and version:
+            return name, version
+    return None
 
 
 def _parse_pnpm_lock(path: Path) -> list[dict[str, Any]]:
@@ -138,7 +151,10 @@ def _parse_pypi(root: Path) -> list[dict[str, Any]]:
     uv_lock = root / "uv.lock"
     if uv_lock.exists():
         return _parse_uv_lock(uv_lock)
-    raise SbomError("未找到 requirements.txt（需 name==version 精确固定版本）或 uv.lock")
+    pyproject = root / "pyproject.toml"
+    if pyproject.exists():
+        return _parse_pyproject(pyproject)
+    raise SbomError("未找到 requirements.txt（需 name==version 精确固定版本）、uv.lock 或 pyproject.toml")
 
 
 def _parse_requirements(path: Path) -> list[dict[str, Any]]:
@@ -181,4 +197,37 @@ def _parse_uv_lock(path: Path) -> list[dict[str, Any]]:
         components[(name, version)] = _component(name, version, "pypi")
     if not components:
         raise SbomError("uv.lock 中没有解析到依赖")
+    return list(components.values())
+
+
+def _parse_pyproject(path: Path) -> list[dict[str, Any]]:
+    """Only exact `name==version` pins count; ranges are not resolved."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise SbomError(f"pyproject.toml 解析失败：{exc}") from exc
+
+    project = data.get("project") or {}
+    raw_deps: list[str] = []
+    if isinstance(project, dict):
+        raw_deps.extend(str(dep) for dep in project.get("dependencies") or [])
+    poetry = ((data.get("tool") or {}).get("poetry") or {}) if isinstance(data.get("tool"), dict) else {}
+    if isinstance(poetry, dict):
+        for name, spec in (poetry.get("dependencies") or {}).items():
+            if name.lower() == "python":
+                continue
+            if isinstance(spec, str) and spec.startswith("=="):
+                raw_deps.append(f"{name}{spec}")
+            elif isinstance(spec, dict) and isinstance(spec.get("version"), str) and spec["version"].startswith("=="):
+                raw_deps.append(f"{name}{spec['version']}")
+
+    components: dict[tuple[str, str], dict[str, Any]] = {}
+    for dep in raw_deps:
+        match = _REQ_PIN_RE.match(dep)
+        if not match:
+            continue
+        name, version = match.group(1), match.group(2)
+        components[(name, version)] = _component(name, version, "pypi")
+    if not components:
+        raise SbomError("pyproject.toml 中没有 name==version 精确固定的依赖")
     return list(components.values())
