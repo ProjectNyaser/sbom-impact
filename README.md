@@ -45,18 +45,33 @@ sbom-impact/
 ├── paper/
 │   ├── paper.md         # 论文（D4 完成第 1-4 章）
 │   └── assets/
-├── backend/             # FastAPI 后端（D5-D6 填充）
-└── frontend/            # Vue 3 前端（D5-D6 填充）
+├── backend/             # FastAPI 后端
+│   ├── app/
+│   ├── scripts/         # OSV 索引构建脚本
+│   └── tests/           # pytest 测试
+├── frontend/            # Vue 3 + Vite 前端
+└── data/                # SQLite 数据库与 OSV 快照（不入库）
 ```
 
 ## 启动命令
 
-D5–D6 跑通后回填：
+先 dot-source `E:\Hanako\Workspace\.agents\agent-profile.ps1` 激活 node / pnpm / uv。
 
-```bash
-# 后端
-cd backend && uvicorn app.main:app --reload
+```powershell
+# 一次性：准备 OSV 本地快照后生成紧凑索引
+$env:OSV_SNAPSHOT_DIR = 'E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot'
+cd backend
+uv sync
+uv run python scripts/build_osv_index.py
 
-# 前端
-cd frontend && pnpm dev
+# 后端（127.0.0.1:8000）
+$env:OSV_SNAPSHOT_DIR = 'E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot'
+uv run uvicorn app.main:app --reload
+
+# 前端（127.0.0.1:5173，/api 代理到 8000）
+cd frontend
+pnpm install
+pnpm dev
 ```
+
+测试：`cd backend && uv run pytest`；前端构建：`cd frontend && pnpm build`。

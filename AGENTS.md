@@ -23,10 +23,19 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 ## 3. 启动命令
 
-D5–D6 跑通后回填，预计：
+先 dot-source `E:\Hanako\Workspace\.agents\agent-profile.ps1` 激活 node / pnpm / uv 与 git 签名。
 
-- 后端：`cd backend && uvicorn app.main:app --reload`
-- 前端：`cd frontend && pnpm dev`
+数据准备（一次性）：
+
+- OSV 快照目录：`E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot`（npm 与 PyPI 的 OSV JSON，不入库）
+- 生成紧凑索引：`cd backend && uv run python scripts/build_osv_index.py`（默认读写快照同级的 `osv-index/npm.sqlite` 与 `pypi.sqlite`，可用 `OSV_SNAPSHOT_DIR` / `OSV_INDEX_DIR` 或 `--snapshot-dir` / `--index-dir` 覆盖；`--force` 强制重建）
+
+启动：
+
+- 后端：`cd backend && uv sync && uv run uvicorn app.main:app --reload`（监听 `127.0.0.1:8000`，需设置 `OSV_SNAPSHOT_DIR` 指向 OSV 快照目录）
+- 前端：`cd frontend && pnpm install && pnpm dev`（监听 `5173`，`/api` 代理到 `127.0.0.1:8000`）
+- 测试：`cd backend && uv run pytest`
+- 前端构建：`cd frontend && pnpm build`
 
 ## 4. 红线与禁区
 
