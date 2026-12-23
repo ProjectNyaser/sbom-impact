@@ -1,7 +1,7 @@
-// Command sbom-impact is the MyGO desktop shell. By default it embeds the
-// built Vue frontend, serves /api/v1 over the custom api:// scheme, and opens
-// one webview window; it listens on no port. With -native it opens a window
-// drawn by MyGO's native ui package instead. The `index` subcommand builds the
+// Command sbom-impact is the MyGO desktop app. By default it opens a window
+// drawn by MyGO's native ui package (no webview, no listening port). With
+// -webview it embeds the early Vue frontend, serves it over the mygo scheme
+// and serves /api/v1 over the api scheme. The `index` subcommand builds the
 // compact OSV SQLite index.
 package main
 
@@ -27,7 +27,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "index" {
 		os.Exit(osvindex.Run(os.Args[2:], os.Stdout))
 	}
-	nativeMode := flag.Bool("native", false, "use the MyGO native UI instead of the webview")
+	webviewMode := flag.Bool("webview", false, "show the embedded web frontend in a webview instead of the native UI")
 	flag.Parse()
 
 	dbPath := paths.DBPath()
@@ -40,7 +40,7 @@ func main() {
 
 	mygo.App.SetName("sbom-impact")
 
-	if *nativeMode {
+	if !*webviewMode {
 		app := nativeui.New(st)
 		mygo.App.WhenReady(func() {
 			mygo.NewWindow(mygo.WindowOptions{
