@@ -1,54 +1,67 @@
 # 系统设计
 
 > 项目：sbom-impact · 基于 SBOM 的多项目依赖漏洞影响面分析系统
-> 版本：v0.1 · 2026-12-22
+> 版本：v0.2 · 2026-12-23
 
 ## 1. 整体架构
 
 ```mermaid
 flowchart LR
-    Browser[用户浏览器] --> Frontend[前端 Vue 3 + Vite]
-    Frontend -->|REST /api/v1| API[后端 FastAPI]
-    API --> Routes[路由层 app/api]
-    Routes --> Services[逻辑层 app/services]
-    Services --> Models[数据层 app/models.py]
-    Models --> DB[(SQLite data/sbom_impact.db)]
-    Services --> OSV[(本地 OSV 快照 data/osv-snapshot)]
-    Services --> Parser[lockfile 解析与 SBOM 生成]
+    User[用户] --> Win[MyGO 窗口]
+    Win -->|默认: ui.View| NativeUI[原生 UI internal/nativeui]
+    Win -->|--webview: mygo 方案 + /api/v1| WebUI[嵌入的 Vue 前端]
+    NativeUI --> Service[服务层 internal/service]
+    WebUI -->|api 自定义协议| API[接口层 internal/api]
+    API --> Service
+    Service --> SBOM[internal/sbom 解析与 SBOM 生成]
+    Service --> OSV[internal/osv 匹配与严重级别]
+    Service --> Report[internal/report 影响面聚合]
+    Service --> Store[数据层 internal/store]
+    Store --> DB[(SQLite data/sbom_impact.db)]
+    OSV --> Index[(本地 OSV 索引 data/osv-index)]
+    OSV -.索引缺失回退.-> Snapshot[(OSV 原始快照 data/osv-snapshot)]
 ```
 
-- 前端：Vue 3 + Vite，只通过 `/api/v1` 调后端，不直接读本地文件。
-- 后端：FastAPI，路由层、逻辑层、数据层三层。
-- 数据：SQLite 存项目、快照、漏洞命中；本地 OSV 快照目录只读。
+- 桌面端：纯 Go + MyGO 单进程应用，无 cgo。默认用 MyGO 原生 UI 直接绘制三个页面；`--webview` 可选嵌入早期 Vue 前端，走 MyGO 的 `mygo` 与 `api` 自定义协议，不监听端口。
+- 服务层与逻辑层：原生 UI 与接口层共用 `internal/service`，项目添加、扫描、删除和报告查询对两种界面行为一致。
+- 数据层：SQLite 存项目、快照、漏洞命中；本地 OSV 快照目录只读，紧凑 SQLite 索引由内置 `index` 子命令生成。
 - 不依赖外部服务，扫描与查看报告全程离线。
 
 ## 2. 模块划分
 
-### 2.1 前端页面
+### 2.1 界面页面
 
-| 页面 | 路由 | 职责 |
-| --- | --- | --- |
-| 项目列表页 | `/` | 项目卡片、添加项目、触发扫描、显示最近扫描状态 |
-| 影响面报告页 | `/report` | 汇总数字、筛选、漏洞详情、升级建议 |
-| 快照历史页 | `/projects/:id/snapshots` | 单个项目的扫描历史与每次快照的漏洞数 |
+| 页面 | 原生 UI | WebView 路由（可选） | 职责 |
+| --- | --- | --- | --- |
+| 项目列表 | `internal/nativeui` 项目页 | `/` | 项目卡片、添加项目、异步扫描、删除确认、显示最近扫描状态 |
+| 影响面报告 | `internal/nativeui` 报告页 | `/report` | 汇总数字、按项目/严重级别/OSV ID/组件筛选、漏洞详情展开、升级建议 |
+| 快照历史 | `internal/nativeui` 快照页 | `/projects/:id/snapshots` | 单个项目的扫描历史与每次快照的漏洞数 |
 
-### 2.2 后端分层
+原生 UI 的三个列表都用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 执行并在切页/关窗时丢弃回调。
+
+### 2.2 桌面端分层
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
-| 路由层 | `backend/app/api/` | 接收请求、参数校验、调用逻辑层、返回 JSON |
-| 逻辑层 | `backend/app/services/` | lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
-| 数据层 | `backend/app/models.py` | SQLite 表模型与查询 |
+| 窗口入口 | `desktop/main.go` | 默认打开原生 UI 窗口；`--webview` 注册 `mygo` 静态资源与 `api` 协议处理器；`index` 子命令重建 OSV 索引 |
+| 界面层 | `desktop/internal/nativeui/` | MyGO 原生 UI 三页、筛选防抖、异步扫描状态与回调保护 |
+| 接口层（可选） | `desktop/internal/api/` | 接收 `/api/v1` 请求、参数校验、调用服务层、返回 JSON |
+| 服务层 | `desktop/internal/service/` | 项目添加/扫描/删除，原生 UI 与接口层共用 |
+| 逻辑层 | `desktop/internal/sbom/`、`internal/osv/`、`internal/report/` | lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
+| 数据层 | `desktop/internal/store/` | SQLite 表读写（modernc.org/sqlite） |
+| 索引构建 | `desktop/internal/osvindex/`、`internal/osv/index.go`、`cmd/osvindex/` | 把原始 OSV 快照编译成紧凑 SQLite 索引 |
+
+早期版本的 `backend/`（Python FastAPI）与 `frontend/`（Vue 3 + Vite）保留：前者作为接口与匹配逻辑的对照参考，后者由 `desktop/scripts/build.ps1` 构建并嵌入 `--webview` 模式。
 
 ### 2.3 逻辑层模块
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
-| sbom | `services/sbom.py` | 解析 `package-lock.json`、`pnpm-lock.yaml`、`requirements.txt`、`uv.lock`、`pyproject.toml`，生成 CycloneDX JSON |
-| osv | `services/osv.py` | 加载本地 OSV 快照（优先读 SQLite 紧凑索引，缺失时回退扫描原始 JSON），按生态与包名索引，按版本范围判断是否命中 |
-| osv_index | `services/osv_index.py` | 把原始 OSV 快照编译成紧凑 SQLite 索引（由 `scripts/build_osv_index.py` 调用） |
-| severity | `services/severity.py` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
-| report | `services/report.py` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
+| sbom | `desktop/internal/sbom/sbom.go` | 解析 `package-lock.json`、`pnpm-lock.yaml`、`requirements.txt`、`uv.lock`、`pyproject.toml`，生成 CycloneDX JSON |
+| osv | `desktop/internal/osv/osv.go` | 读取本地 OSV 紧凑 SQLite 索引（优先）或回退扫描原始 JSON 快照，按生态与包名查询，按版本范围判断是否命中 |
+| osv index | `desktop/internal/osv/osv.go`、`index.go` | 把原始 OSV 快照编译成紧凑 SQLite 索引（`meta` + `vulns` 两张表，`format_version=1`） |
+| severity | `desktop/internal/osv/severity.go` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
+| report | `desktop/internal/report/report.go` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
 
 ## 3. 核心数据库表结构与 ER 图
 
@@ -131,7 +144,7 @@ erDiagram
 
 ## 4. 核心 API 接口设计
 
-路径前缀：`/api/v1`
+路径前缀：`/api/v1`。WebView 模式经 MyGO 的 `api` 自定义协议提供（Windows 上为 `http://api.localhost/api/v1`，macOS / Linux 为 `api://localhost/api/v1`）；原生 UI 直接调用 `internal/service`，行为与返回结构一致。
 
 ### 4.1 接口总表
 
@@ -171,8 +184,8 @@ erDiagram
       "ecosystem": "npm",
       "last_scan_at": "2026-12-22T02:05:00Z",
       "last_status": "success",
-      "component_count": 120,
-      "vuln_count": 11
+      "component_count": 143,
+      "vuln_count": 24
     }
   ]
 }
@@ -182,10 +195,10 @@ erDiagram
 
 ```json
 {
-  "snapshot_id": 12,
+  "snapshot_id": 1,
   "status": "success",
-  "component_count": 120,
-  "vuln_count": 11,
+  "component_count": 143,
+  "vuln_count": 24,
   "error": null,
   "warning": null
 }
@@ -196,23 +209,23 @@ erDiagram
 ```json
 {
   "summary": {
-    "projects": 2,
-    "components": 180,
-    "vulnerabilities": 12,
-    "by_severity": { "high": 7, "moderate": 4, "unknown": 1 }
+    "projects": 1,
+    "components": 10,
+    "vulnerabilities": 24,
+    "by_severity": { "high": 14, "moderate": 8, "low": 2 }
   },
   "items": [
     {
-      "osv_id": "GHSA-g2v6-rqmx-r4w6",
-      "summary": "@vue/server-renderer: XSS via missing CR in attribute-name blacklist",
+      "osv_id": "GHSA-28wg-ghj8-5hjv",
+      "summary": "nanoid predictable results in non-secure contexts",
       "severity": "high",
-      "fixed_version": "3.5.42",
+      "fixed_version": "3.3.16",
       "affected": [
         {
           "project_id": 1,
           "project_name": "Files2Picture",
-          "component": "vue",
-          "version": "3.5.41"
+          "component": "nanoid",
+          "version": "3.3.15"
         }
       ]
     }
@@ -223,9 +236,9 @@ erDiagram
 ### 4.3 返回约定
 
 - 成功：直接返回 JSON 对象；列表统一用 `{"items": [...]}`。
-- 失败：`{"detail": "错误说明"}`，状态码用 FastAPI 默认（400 / 404 / 409 / 422）。
+- 失败：`{"detail": "错误说明"}`，状态码与接口实现一致（400 / 404 / 409 / 422）。
 - 扫描失败（路径不存在、lockfile 解析失败）仍返回 200，`status: "failed"` 并带 `error`。
-- 本地 OSV 快照缺失时扫描仍返回 200，`status: "success"`、`vuln_count: 0`，`warning` 提示先准备 OSV 快照。
+- 本地 OSV 快照与索引都缺失时扫描仍返回 200，`status: "success"`、`vuln_count: 0`，`warning` 提示先准备 OSV 快照。
 - 时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`。
 - 影响面报告的 `summary` 只统计当前筛选结果：`projects` 为有命中的项目数，`components` 为有命中的去重组件数（项目 + 组件名 + 版本），`vulnerabilities` 为按 OSV ID 去重的漏洞数。
 
@@ -233,6 +246,6 @@ erDiagram
 
 1. 组件存进快照 JSON，不单独建组件表，表数量控制在 3 张。
 2. 每次扫描新增一条快照，旧快照保留，历史可回看。
-3. 扫描与匹配同步完成，MVP 不做异步任务队列。
+3. 桌面应用为纯 Go + MyGO 单进程，不监听端口；默认原生 UI，WebView 为可选形态；扫描在后台 goroutine 执行并写入快照，MVP 不做任务队列。
 4. 同一路径重复添加返回 409，不重复建项目。
-5. OSV 快照目录只读，缺失时报告接口返回空并提示先准备快照。
+5. OSV 快照目录只读，缺失时报告接口返回空并提示先准备快照；紧凑索引由 `sbom-impact.exe index` 生成，匹配时优先读索引、缺失时回退原始快照。
