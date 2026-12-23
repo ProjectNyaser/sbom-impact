@@ -50,6 +50,16 @@ type App struct {
 	snapshots   *ui.Signal[[]store.SnapshotSummary]
 	snapError   *ui.Signal[string]
 	snapMissing *ui.Signal[bool]
+
+	indexGen        uint64
+	indexRows       *ui.Signal[[]IndexRow]
+	indexReadyCount *ui.Signal[int]
+	indexBusy       *ui.Signal[bool]
+	indexProgress   *ui.Signal[string]
+	indexError      *ui.Signal[string]
+	fetchFn         func(id string, report func(string)) error
+	buildFn         func(id string, force bool) error
+	updateFn        func(id string, report func(string)) error
 }
 
 func New(st *store.Store) *App {
@@ -77,10 +87,17 @@ func New(st *store.Store) *App {
 		snapshots:       ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
 		snapError:       ui.NewSignal(""),
 		snapMissing:     ui.NewSignal(false),
+		indexRows:       ui.NewSignalFunc([]IndexRow{}, nil),
+		indexReadyCount: ui.NewSignal(0),
+		indexBusy:       ui.NewSignal(false),
+		indexProgress:   ui.NewSignal(""),
+		indexError:      ui.NewSignal(""),
 	}
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
 	a.reloadSnapshots()
+	a.initIndexHooks()
+	a.reloadIndex()
 	a.scanFn = func(id int64) (service.ScanResult, error) {
 		return service.ScanProject(a.st, id)
 	}

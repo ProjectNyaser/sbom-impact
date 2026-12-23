@@ -8,11 +8,23 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"sbom-impact/desktop/internal/ecosystem"
 	"sbom-impact/desktop/internal/report"
 	"sbom-impact/desktop/internal/store"
 )
 
 const filterDebounce = 300 * time.Millisecond
+
+func ecosystemOptions() []string {
+	return ecosystem.IDs()
+}
+
+func ecosystemDisplayName(id string) string {
+	if eco := ecosystem.Get(id); eco != nil {
+		return eco.Name()
+	}
+	return id
+}
 
 var (
 	pageStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background))
@@ -50,12 +62,13 @@ func (a *App) View() {
 			ui.Text("基于 SBOM 的多项目依赖漏洞影响面分析").Style(mutedStyle)
 		})
 		ui.Row().Style(tabsStyle).Children(func() {
-			ui.Tabs(a.tab, "项目", "影响面报告", "快照历史")
+			ui.Tabs(a.tab, "项目", "影响面报告", "快照历史", "漏洞库")
 		})
 		ui.TabPanels(a.tab,
 			func() { a.projectsPane(c) },
 			func() { a.reportPane(c) },
 			func() { a.snapshotsPane() },
+			func() { a.indexPane(c) },
 		)
 	})
 }
@@ -74,6 +87,14 @@ func (a *App) projectsPane(c *ui.Context) {
 			ui.Text("接入本地项目，扫描依赖生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
 		})
 
+		ui.Show(func() bool { return a.indexReadyCount.Get() == 0 }, func() {
+			ui.Column().Style(cardStyle).Children(func() {
+				ui.Text("本地 OSV 漏洞库尚未准备").Style(s.FontWeight(s.Semibold))
+				ui.Text("还没有任何可用的生态索引，扫描不会匹配到漏洞。请先到「漏洞库」下载快照并构建索引。").Style(mutedStyle)
+				ui.PrimaryButton("前往漏洞库").OnClick(func() { a.tab.Set(3) })
+			})
+		})
+
 		ui.Column().Style(cardStyle).Children(func() {
 			ui.Text("添加项目").Style(s.FontWeight(s.Semibold))
 			ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.End)).Children(func() {
@@ -88,12 +109,7 @@ func (a *App) projectsPane(c *ui.Context) {
 						Style(s.Width(340))
 				})
 				field("生态", func() {
-					ui.SelectNamed(a.formEcosystem, []string{"npm", "pypi"}, func(v string) string {
-						if v == "pypi" {
-							return "pip"
-						}
-						return v
-					}).Label("生态")
+					ui.SelectNamed(a.formEcosystem, ecosystemOptions(), ecosystemDisplayName).Label("生态")
 				})
 				ui.PrimaryButton("添加项目").OnClick(a.addProject)
 			})
