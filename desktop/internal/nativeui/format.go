@@ -159,3 +159,15 @@ func severityOptionName(v string) string {
 func projectIDString(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
+
+// shortenMiddle keeps the head and tail of a long path with an ellipsis in the
+// middle, so the drive and the last directories stay visible.
+func shortenMiddle(text string, maxRunes int) string {
+	runes := []rune(text)
+	if maxRunes < 8 || len(runes) <= maxRunes {
+		return text
+	}
+	head := maxRunes/2 - 1
+	tail := maxRunes - head - 1
+	return string(runes[:head]) + "…" + string(runes[len(runes)-tail:])
+}

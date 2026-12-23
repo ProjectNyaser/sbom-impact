@@ -3,14 +3,19 @@ package nativeui
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/egoist/mygo/ui"
 
+	"sbom-impact/desktop/internal/service"
 	"sbom-impact/desktop/internal/store"
 )
 
@@ -120,6 +125,23 @@ func writeNativePypiProject(t *testing.T, content string) string {
 	return dir
 }
 
+// waitFor drives the tester until cond holds. Scans run on a goroutine, so
+// their result arrives through the window's posted callbacks in real time.
+func waitFor(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		tt.Frame()
+		if cond() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s; texts: %q", what, tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 	app := setupNative(t)
 	npmDir := writeNativeNpmProject(t)
@@ -141,10 +163,9 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 	if err := tt.Click("扫描"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !tt.HasText("扫描完成：3 个组件，2 个漏洞命中") {
-		t.Fatalf("after scan: %q", tt.Texts())
-	}
+	waitFor(t, tt, "scan result", func() bool {
+		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+	})
 
 	if err := tt.Click("影响面报告"); err != nil {
 		t.Fatal(err)
@@ -157,11 +178,16 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 		t.Fatalf("severity labels: %q", tt.Texts())
 	}
 
-	// Filter by component name.
+	// Filter by component name (debounced 300 ms like the web frontend).
 	if err := tt.Focus("组件名"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("vue")
+	tt.Frame()
+	if !tt.HasText("GHSA-test-lodash") {
+		t.Fatalf("filter applied before the 300ms debounce: %q", tt.Texts())
+	}
+	tt.Advance(filterDebounce)
 	tt.Frame()
 	if tt.HasText("GHSA-test-lodash") || !tt.HasText("GHSA-test-vue") {
 		t.Fatalf("component filter: %q", tt.Texts())
@@ -179,10 +205,11 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 		t.Fatalf("detail summary: %q", tt.Texts())
 	}
 
-	// Reset filters brings the lodash hit back.
+	// Reset filters brings the lodash hit back (after the text debounce).
 	if err := tt.Click("重置筛选"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Advance(filterDebounce)
 	tt.Frame()
 	if !tt.HasText("GHSA-test-lodash") {
 		t.Fatalf("after reset: %q", tt.Texts())
@@ -247,10 +274,9 @@ func TestNativeSelectEcosystemAndFailedScan(t *testing.T) {
 	if err := tt.Click("扫描"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !tt.HasText("扫描失败：requirements.txt 中没有 name==version 精确固定的依赖") {
-		t.Fatalf("failed scan: %q", tt.Texts())
-	}
+	waitFor(t, tt, "failed scan", func() bool {
+		return tt.HasText("扫描失败：requirements.txt 中没有 name==version 精确固定的依赖")
+	})
 }
 
 func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
@@ -284,11 +310,15 @@ func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
 	if err := tt.Click("扫描 demo-npm"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	waitFor(t, tt, "npm scan", func() bool {
+		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+	})
 	if err := tt.Click("扫描 demo-pypi"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	waitFor(t, tt, "pypi scan", func() bool {
+		return tt.HasText("扫描完成：1 个组件，1 个漏洞命中")
+	})
 
 	if err := tt.Click("影响面报告"); err != nil {
 		t.Fatal(err)
@@ -332,5 +362,139 @@ func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
 	}
 	if untracked := tt.Untracked(); len(untracked) > 0 {
 		t.Fatalf("untracked reads: %v", untracked)
+	}
+}
+
+func TestNativeScanLoadingState(t *testing.T) {
+	app := setupNative(t)
+	npmDir := writeNativeNpmProject(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	app.scanFn = func(id int64) (service.ScanResult, error) {
+		close(started)
+		<-release
+		return service.ScanProject(app.st, id)
+	}
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(npmDir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("扫描 demo-npm"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scan did not start")
+	}
+	tt.Frame()
+	if !tt.HasText("扫描中…") {
+		t.Fatalf("loading label missing: %q", tt.Texts())
+	}
+	close(release)
+	waitFor(t, tt, "scan completion", func() bool {
+		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+	})
+	if tt.HasText("扫描中…") {
+		t.Fatalf("loading label still shown: %q", tt.Texts())
+	}
+}
+
+func TestNativeReportListVirtualizes(t *testing.T) {
+	const total = 1500
+	app := setupNative(t)
+	indexDir := os.Getenv("OSV_INDEX_DIR")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(indexDir, "npm.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.Prepare("INSERT INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < total; i++ {
+		payload, _ := json.Marshal(map[string]any{
+			"s": fmt.Sprintf("bulk advisory %04d", i), "sev": "high", "u": fmt.Sprintf("https://example.com/%04d", i),
+			"r": []any{[]any{"SEMVER", []string{"i:0", "f:2.0.0"}}},
+		})
+		if _, err := stmt.Exec("many", fmt.Sprintf("GHSA-many-%04d", i), string(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	dir := filepath.Join(t.TempDir(), "many-npm")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := map[string]any{
+		"lockfileVersion": 3,
+		"packages": map[string]any{
+			"":                  map[string]any{"name": "many-npm", "version": "1.0.0"},
+			"node_modules/many": map[string]any{"version": "1.0.0"},
+		},
+	}
+	raw, _ := json.Marshal(lock)
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(dir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("扫描 many-npm"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "bulk scan", func() bool {
+		return tt.HasText(fmt.Sprintf("扫描完成：1 个组件，%d 个漏洞命中", total))
+	})
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("GHSA-many-0000") {
+		t.Fatalf("first row missing: %q", tt.Texts()[:20])
+	}
+	if tt.HasText(fmt.Sprintf("GHSA-many-%04d", total-1)) {
+		t.Fatalf("last row built while offscreen; list is not virtualized")
+	}
+	if !tt.HasText("1500") {
+		t.Fatalf("summary count missing: %q", tt.Texts())
+	}
+}
+
+func TestShortenMiddle(t *testing.T) {
+	short := `E:\a\b`
+	if got := shortenMiddle(short, 96); got != short {
+		t.Fatalf("short path changed: %q", got)
+	}
+	long := `E:\Hanako\Workspace\Projects\sbom-impact\.hana\worktrees\rewrite-sbom-impact-in\desktop\internal\nativeui`
+	got := shortenMiddle(long, 40)
+	if utf8.RuneCountInString(got) != 40 {
+		t.Fatalf("length %d: %q", utf8.RuneCountInString(got), got)
+	}
+	if !strings.HasPrefix(got, `E:\Hanako`) || !strings.HasSuffix(got, `nativeui`) || !strings.Contains(got, "…") {
+		t.Fatalf("middle ellipsis: %q", got)
+	}
+	if got := shortenMiddle(long, 4); got != long {
+		t.Fatalf("tiny max changed path: %q", got)
 	}
 }

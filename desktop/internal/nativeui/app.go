@@ -18,7 +18,8 @@ import (
 )
 
 type App struct {
-	st *store.Store
+	st     *store.Store
+	scanFn func(id int64) (service.ScanResult, error)
 
 	tab *ui.Signal[int]
 
@@ -28,6 +29,7 @@ type App struct {
 	formEcosystem *ui.Signal[string]
 	formError     *ui.Signal[string]
 	scanMessages  *ui.Signal[map[int64]string]
+	scanning      *ui.Signal[map[int64]bool]
 	confirmDelete *ui.Signal[int64]
 
 	reportData      *ui.Signal[report.Impact]
@@ -53,6 +55,7 @@ func New(st *store.Store) *App {
 		formEcosystem:   ui.NewSignal("npm"),
 		formError:       ui.NewSignal(""),
 		scanMessages:    ui.NewSignalFunc(map[int64]string{}, maps.Equal),
+		scanning:        ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
 		confirmDelete:   ui.NewSignal(int64(0)),
 		reportData:      ui.NewSignalFunc(report.Impact{}, func(a, b report.Impact) bool { return reflect.DeepEqual(a, b) }),
 		reportError:     ui.NewSignal(""),
@@ -68,6 +71,9 @@ func New(st *store.Store) *App {
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
 	a.reloadSnapshots()
+	a.scanFn = func(id int64) (service.ScanResult, error) {
+		return service.ScanProject(a.st, id)
+	}
 	return a
 }
 
@@ -194,27 +200,54 @@ func (a *App) addProject() {
 	ui.Current().Toast("已添加项目")
 }
 
-func (a *App) scanProject(id int64) {
-	result, err := service.ScanProject(a.st, id)
-	if err != nil {
-		a.setScanMessage(id, err.Error())
+func (a *App) setScanning(id int64, scanning bool) {
+	next := maps.Clone(a.scanning.Peek())
+	if next == nil {
+		next = map[int64]bool{}
+	}
+	if scanning {
+		next[id] = true
+	} else {
+		delete(next, id)
+	}
+	a.scanning.Set(next)
+}
+
+func scanMessage(result service.ScanResult) string {
+	if result.Status == "failed" {
+		return "扫描失败：" + deref(result.Error)
+	}
+	message := fmt.Sprintf("扫描完成：%d 个组件，%d 个漏洞命中", result.ComponentCount, result.VulnCount)
+	if result.Warning != nil && *result.Warning != "" {
+		message += "；" + *result.Warning
+	}
+	return message
+}
+
+// startScan runs the scan off the main thread and posts its result back to the
+// window, so the UI keeps drawing while lockfiles are parsed and matched.
+func (a *App) startScan(id int64, c *ui.Context) {
+	if a.scanning.Peek()[id] {
 		return
 	}
-	var message string
-	if result.Status == "failed" {
-		message = "扫描失败：" + deref(result.Error)
-	} else {
-		message = fmt.Sprintf("扫描完成：%d 个组件，%d 个漏洞命中", result.ComponentCount, result.VulnCount)
-		if result.Warning != nil && *result.Warning != "" {
-			message += "；" + *result.Warning
-		}
-	}
-	a.setScanMessage(id, message)
-	a.reloadProjects()
-	a.reloadReport(a.currentFilters())
-	if a.snapProject.Peek() == projectIDString(id) {
-		a.reloadSnapshots()
-	}
+	a.setScanning(id, true)
+	a.setScanMessage(id, "")
+	go func() {
+		result, err := a.scanFn(id)
+		c.Post(func() {
+			a.setScanning(id, false)
+			if err != nil {
+				a.setScanMessage(id, err.Error())
+				return
+			}
+			a.setScanMessage(id, scanMessage(result))
+			a.reloadProjects()
+			a.reloadReport(a.currentFilters())
+			if a.snapProject.Peek() == projectIDString(id) {
+				a.reloadSnapshots()
+			}
+		})
+	}()
 }
 
 func (a *App) deleteProject(id int64) {
@@ -308,9 +341,16 @@ func (a *App) snapProjectName() string {
 	return "项目 #" + idStr
 }
 
-func (a *App) snapProjectMeta() string {
+func (a *App) snapProjectEcosystem() string {
 	if project := a.findProject(a.snapProject.Get()); project != nil {
-		return project.Ecosystem + " · " + project.Path
+		return project.Ecosystem
+	}
+	return ""
+}
+
+func (a *App) snapProjectPath() string {
+	if project := a.findProject(a.snapProject.Get()); project != nil {
+		return project.Path
 	}
 	return ""
 }
