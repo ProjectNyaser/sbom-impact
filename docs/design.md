@@ -1,7 +1,7 @@
 # 系统设计
 
 > 项目：sbom-impact · 基于 SBOM 的多项目依赖漏洞影响面分析系统
-> 版本：v0.2 · 2026-12-23
+> 版本：v0.3 · 2026-12-23
 
 ## 1. 整体架构
 
@@ -22,9 +22,9 @@ flowchart LR
     OSV -.索引缺失回退.-> Snapshot[(OSV 原始快照 data/osv-snapshot)]
 ```
 
-- 桌面端：纯 Go + MyGO 单进程应用，无 cgo。默认用 MyGO 原生 UI 直接绘制三个页面；`--webview` 可选嵌入早期 Vue 前端，走 MyGO 的 `mygo` 与 `api` 自定义协议，不监听端口。
-- 服务层与逻辑层：原生 UI 与接口层共用 `internal/service`，项目添加、扫描、删除和报告查询对两种界面行为一致。
-- 数据层：SQLite 存项目、快照、漏洞命中；本地 OSV 快照目录只读，紧凑 SQLite 索引由内置 `index` 子命令生成。
+- 桌面端：纯 Go + MyGO 单进程应用，无 cgo。默认用 MyGO 原生 UI 直接绘制四个页面（项目、影响面报告、快照历史、漏洞库）；`--webview` 可选嵌入早期 Vue 前端，走 MyGO 的 `mygo` 与 `api` 自定义协议，不监听端口。
+- 服务层与逻辑层：原生 UI 与接口层共用 `internal/service`，项目添加、扫描、删除和报告查询对两种界面行为一致；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
+- 数据层：SQLite 存项目、快照、漏洞命中；本地 OSV 快照目录只读；每个生态的紧凑索引由 `index fetch / build / update / list` 管理，`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
 - 不依赖外部服务，扫描与查看报告全程离线。
 
 ## 2. 模块划分
@@ -36,20 +36,21 @@ flowchart LR
 | 项目列表 | `internal/nativeui` 项目页 | `/` | 项目卡片、添加项目、异步扫描、删除确认、显示最近扫描状态 |
 | 影响面报告 | `internal/nativeui` 报告页 | `/report` | 汇总数字、按项目/严重级别/OSV ID/组件筛选、漏洞详情展开、升级建议 |
 | 快照历史 | `internal/nativeui` 快照页 | `/projects/:id/snapshots` | 单个项目的扫描历史与每次快照的漏洞数 |
+| 漏洞库（数据 / 索引） | `internal/nativeui` 漏洞库页 | —（仅原生 UI） | 列出全部内置生态的快照/索引状态，下载快照、构建索引、一键更新与进度/错误提示 |
 
-原生 UI 的三个列表都用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 执行并在切页/关窗时丢弃回调。
+原生 UI 的三个列表（项目、漏洞、快照）都用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 执行并在切页/关窗时丢弃回调；漏洞库页同步任务同样在 goroutine 执行并禁用重入。
 
 ### 2.2 桌面端分层
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
-| 窗口入口 | `desktop/main.go` | 默认打开原生 UI 窗口；`--webview` 注册 `mygo` 静态资源与 `api` 协议处理器；`index` 子命令重建 OSV 索引 |
-| 界面层 | `desktop/internal/nativeui/` | MyGO 原生 UI 三页、筛选防抖、异步扫描状态与回调保护 |
+| 窗口入口 | `desktop/main.go` | 默认打开原生 UI 窗口；`--webview` 注册 `mygo` 静态资源与 `api` 协议处理器；`index` 子命令提供 fetch / build / update / list |
+| 界面层 | `desktop/internal/nativeui/` | MyGO 原生 UI 四页、筛选防抖、异步扫描状态与回调保护、漏洞库状态与后台同步 |
 | 接口层（可选） | `desktop/internal/api/` | 接收 `/api/v1` 请求、参数校验、调用服务层、返回 JSON |
 | 服务层 | `desktop/internal/service/` | 项目添加/扫描/删除，原生 UI 与接口层共用 |
-| 逻辑层 | `desktop/internal/sbom/`、`internal/osv/`、`internal/report/` | lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
-| 数据层 | `desktop/internal/store/` | SQLite 表读写（modernc.org/sqlite） |
-| 索引构建 | `desktop/internal/osvindex/`、`internal/osv/index.go`、`cmd/osvindex/` | 把原始 OSV 快照编译成紧凑 SQLite 索引 |
+| 逻辑层 | `desktop/internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
+| 数据层 | `desktop/internal/store/` | SQLite 表读写（modernc.org/sqlite，旧 ecosystem CHECK 自动迁移） |
+| 索引构建与同步 | `desktop/internal/osvindex/`、`internal/osv/index.go`、`fetch.go`、`update.go`、`cmd/osvindex/` | 快照下载、全量建索引、流式增量/全量 diff 同步、状态查询 |
 
 早期版本的 `backend/`（Python FastAPI）与 `frontend/`（Vue 3 + Vite）保留：前者作为接口与匹配逻辑的对照参考，后者由 `desktop/scripts/build.ps1` 构建并嵌入 `--webview` 模式。
 
@@ -57,9 +58,11 @@ flowchart LR
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
-| sbom | `desktop/internal/sbom/sbom.go` | 解析 `package-lock.json`、`pnpm-lock.yaml`、`requirements.txt`、`uv.lock`、`pyproject.toml`，生成 CycloneDX JSON |
-| osv | `desktop/internal/osv/osv.go` | 读取本地 OSV 紧凑 SQLite 索引（优先）或回退扫描原始 JSON 快照，按生态与包名查询，按版本范围判断是否命中 |
-| osv index | `desktop/internal/osv/osv.go`、`index.go` | 把原始 OSV 快照编译成紧凑 SQLite 索引（`meta` + `vulns` 两张表，`format_version=1`） |
+| ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；批 1 解析（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet）；名称归一化、版本比较、PURL；批 2 生态已注册元数据 |
+| sbom | `desktop/internal/sbom/sbom.go` | 调用注册表生态组件的 `Parse` 并转换为 CycloneDX components |
+| osv | `desktop/internal/osv/osv.go` | 读取本地 OSV 紧凑 SQLite 索引（优先）或回退扫描原始 JSON 快照，按生态与包名查询，按版本范围判断是否命中；跳过 withdrawn 记录 |
+| osv index | `desktop/internal/osv/index.go` | 把原始 OSV 快照编译成紧凑 SQLite 索引（`meta` + `vulns` + `file_state`，`format_version=1`） |
+| osv fetch/update | `desktop/internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全解压）与单条 JSON；`modified_id.csv` 流式轻量增量、7 天全量 diff、`--force` 全量重建 |
 | severity | `desktop/internal/osv/severity.go` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
 | report | `desktop/internal/report/report.go` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
 
@@ -110,7 +113,7 @@ erDiagram
 | id | INTEGER | 是 | 主键，自增 |
 | name | TEXT | 是 | 项目显示名，默认取目录名 |
 | path | TEXT | 是 | 本地项目绝对路径，唯一 |
-| ecosystem | TEXT | 是 | 生态：`npm` / `pypi` |
+| ecosystem | TEXT | 是 | 生态注册表 id：`npm` / `pypi` / `maven` / `go` / `crates.io` / `rubygems` / `packagist` / `nuget` 等（旧库打开时自动迁移去掉 npm/pypi CHECK） |
 | created_at | DATETIME | 是 | 添加时间，ISO 8601 UTC |
 
 #### snapshots（扫描快照）
@@ -141,6 +144,19 @@ erDiagram
 | osv_url | TEXT | 否 | 漏洞详情链接 |
 
 设计取舍：组件不单独建表，直接存进快照的 `components_json`，把表数量控制在 3 张；影响面查询时从最新快照解析 JSON 并关联命中记录。
+
+### 3.3 OSV 紧凑索引（`data/osv-index/<id>.sqlite`）
+
+该文件不属于业务库三张表，每个生态独立一份，`format_version=1` 保持不变：
+
+| 对象 | 结构 | 说明 |
+| --- | --- | --- |
+| `meta` | `key TEXT PRIMARY KEY, value TEXT` | `format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`watermark`（最大已处理 modified 时间）、`full_diff_at` |
+| `vulns` | `pkg, osv_id, entry`（主键 `pkg, osv_id`） | `entry` 为紧凑 JSON（`s/sev/u/r/v`）；跳过 withdrawn 非空记录 |
+| `file_state` | `id TEXT PRIMARY KEY, modified TEXT` | 上次同步时每个 OSV ID 的 modified 时间，用于全量 diff 与增量状态 |
+| 索引 | `idx_vulns_osv_id ON vulns(osv_id)` | 增量/全量 diff 按 osv_id 删旧行插新行 |
+
+同步策略：首次或 `--force` 下载 `all.zip` 全量解压并建索引，随后用完整 CSV 初始化 `file_state`（按快照中存在的文件）与 `watermark`；默认轻量增量流式读取 `modified_id.csv`，时间严格小于 `watermark` 即停，`ts >= watermark` 的记录下载单条 JSON 并替换索引行；距 `full_diff_at` 满 7 天或 `--full-diff` 走完整 CSV 全量 diff，清理本地已消失的 JSON 与索引行。
 
 ## 4. 核心 API 接口设计
 
@@ -248,4 +264,6 @@ erDiagram
 2. 每次扫描新增一条快照，旧快照保留，历史可回看。
 3. 桌面应用为纯 Go + MyGO 单进程，不监听端口；默认原生 UI，WebView 为可选形态；扫描在后台 goroutine 执行并写入快照，MVP 不做任务队列。
 4. 同一路径重复添加返回 409，不重复建项目。
-5. OSV 快照目录只读，缺失时报告接口返回空并提示先准备快照；紧凑索引由 `sbom-impact.exe index` 生成，匹配时优先读索引、缺失时回退原始快照。
+5. OSV 快照目录只读，缺失时报告接口返回空并提示先准备快照；紧凑索引由 `index build/update` 生成，匹配时优先读索引、缺失时回退原始快照。
+6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值、索引文件名与 API 契约不变。
+7. `index update` 默认轻量增量（流式 CSV 早停 + watermark），周期 7 天全量 diff 兜底；withdrawn 非空记录不写入索引也不参与匹配。

@@ -43,9 +43,9 @@ MVP 阶段不做账号与权限，两类角色共用同一套桌面界面。
 
 | 编号 | 模块 | 功能描述 | 优先级 |
 | --- | --- | --- | --- |
-| F1 | 项目接入与 SBOM 生成 | 添加本地项目目录并选择生态（npm / pip），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | P0 |
+| F1 | 项目接入与 SBOM 生成 | 添加本地项目目录并从注册表选择生态（npm / pip / Maven / Go / crates.io / RubyGems / Packagist / NuGet 等），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | P0 |
 | F2 | 漏洞匹配与影响面分析 | 用本地 OSV 漏洞快照（紧凑 SQLite 索引）匹配 SBOM 中的组件与版本，按项目、组件、漏洞三级聚合影响面 | P0 |
-| F3 | 影响面报告与升级建议 | 桌面界面展示受影响项目、组件当前版本、修复版本与升级优先级，支持筛选与历史记录 | P0 |
+| F3 | 影响面报告与升级建议 | 桌面界面展示受影响项目、组件当前版本、修复版本与升级优先级，支持筛选、历史记录与漏洞库（数据 / 索引）管理 | P0 |
 
 两条核心闭环：
 
@@ -97,16 +97,16 @@ flowchart TD
 | 性能 | 单个项目的扫描在本地秒级完成（后台执行，不阻塞界面）；报告页筛选响应在 1 秒内 |
 | 数据准确 | 组件版本取自 lockfile，不猜测范围版本；命中的漏洞保留 OSV ID 与来源链接 |
 | 可追溯 | 每次扫描生成一条快照记录，报告可回看历史 |
-| 部署 | 单机运行：纯 Go + MyGO 桌面应用 + SQLite，单个 exe、不监听端口，无需外部服务 |
+| 部署 | 单机运行：纯 Go + MyGO 桌面应用 + SQLite，单个 exe、不监听端口，无需外部服务；OSV 数据只在 `index fetch / update` 时联网获取 |
 
 ## 8. 边界与数据约束
 
 | 项 | 约束 |
 | --- | --- |
-| 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`uv.lock`、`pyproject.toml` |
+| 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`uv.lock`、`pyproject.toml`；Maven：`pom.xml`（仅直接依赖，尽力解析属性/parent/dependencyManagement，不做传递依赖与 BOM import）；Go：`go.mod` require（含 indirect，不执行 replace）；crates.io：`Cargo.lock`；RubyGems：`Gemfile.lock` GEM specs；Packagist：`composer.lock`（packages + packages-dev）；NuGet：`packages.lock.json` / `packages.config` |
 | 版本匹配 | 只按 lockfile 中的精确版本匹配，不猜范围版本 |
-| 生态标识 | 使用 OSV 生态名：`npm`、`PyPI` |
-| 漏洞数据 | 本地 OSV 快照，由内置 `index` 子命令编译为紧凑 SQLite 索引（npm / PyPI），按包名查询；索引缺失时回退读原始快照 |
+| 生态标识 | 使用生态注册表 id 与 OSV 生态名：`npm`、`PyPI`、`Maven`、`Go`、`crates.io`、`RubyGems`、`Packagist`（匹配带源前缀 `Packagist:*`）、`NuGet` 等；批 2 生态已注册元数据，解析器待后续批次 |
+| 漏洞数据 | 每个生态一份紧凑 SQLite 索引（`data/osv-index/<id>.sqlite`）与原始快照（`data/osv-snapshot/<OSVName>/`）；`index update` 默认流式增量同步并保留水位线，满 7 天或全量选项做完整 CSV diff；withdrawn 记录不写入索引 |
 | 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
 | 项目去重 | 同一本地路径只保存一个项目 |
 | 严重级别 | 取 OSV 记录中的 severity / CVSS，缺失标「未知」 |
