@@ -40,11 +40,12 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `desktop\dist\sbom-impact.exe index build [--ecosystem all|id,id] [--force]`：为已有快照的生态构建索引；默认 all 跳过缺快照生态并提示 fetch，显式缺快照报错
 - `desktop\dist\sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff]`：默认轻量增量（流式读 modified_id.csv 到 watermark 停）；首次/`--force` 走 all.zip 全量；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
 - `desktop\dist\sbom-impact.exe index list`：表格列出各生态快照/索引状态
+- exe 按 Windows GUI 子系统构建；PowerShell 对 GUI 子系统程序默认不等待，命令行中请把输出接到管道（如 `... | Out-String`），这样能等待并拿到 `$LASTEXITCODE`
 - `--snapshot-dir` / `--index-dir` 可覆盖数据目录；`OSV_SNAPSHOT_DIR` / `OSV_INDEX_DIR` 环境变量同样有效
 
 构建与运行：
 
-- 构建：`pwsh -File desktop/scripts/build.ps1`（输出单一 `desktop/dist/sbom-impact.exe`：`index` 子命令是控制台程序；直接运行打开窗口，并自动释放系统为它独立创建的控制台窗口）
+- 构建：`pwsh -File desktop/scripts/build.ps1`（输出单一 `desktop/dist/sbom-impact.exe`，`-ldflags "-H=windowsgui"`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
 - 运行（默认原生 UI）：`desktop\dist\sbom-impact.exe`
 - WebView 模式（可选）：`desktop\dist\sbom-impact.exe --webview`
 - 测试：`cd desktop && go test ./...`；静态检查 `cd desktop && go vet ./...`

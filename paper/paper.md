@@ -250,7 +250,7 @@ WebView 模式经 MyGO 的 `api` 自定义协议提供以下接口（路径前�
 ## 6.1 运行环境要求
 
 - **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；`desktop/scripts/build.ps1` 为 PowerShell 脚本
-- **运行环境**：预构建的单个 `sbom-impact.exe` 直接运行，不需要安装 Go、Node.js 或其他运行时；同一个可执行文件带 `index` 子命令时是普通控制台程序，不带子命令时打开窗口并释放系统为它独立创建的控制台窗口；从源码构建（执行 `build.ps1`，会重建嵌入的前端资源并编译 exe）需要 Go 1.27 及以上（实测 1.27.5）、Node.js 20+ 与 pnpm
+- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go、Node.js 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（执行 `build.ps1`，会重建嵌入的前端资源并编译 exe）需要 Go 1.27 及以上（实测 1.27.5）、Node.js 20+ 与 pnpm
 - **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态拉取快照与增量，快照目录为 `data/osv-snapshot/<OSVName>/`，紧凑索引为 `data/osv-index/<id>.sqlite`，均为本地读写、扫描时不联网
 - **图形环境**：默认原生 UI 由 MyGO 直接绘制，不依赖浏览器或 WebView；`--webview` 模式在 Windows 上依赖系统 WebView2 Runtime
@@ -270,6 +270,7 @@ pwsh -File desktop/scripts/build.ps1
 
 # 3. 准备本地 OSV 数据（默认目录 data/osv-snapshot 与 data/osv-index）
 #    全量下载全部内置生态的快照并建索引（约 350 MB，耗时取决于网络）
+#    注意：PowerShell 下命令末尾接 | Out-String，才会等窗口版 exe 结束并捕获输出
 desktop\dist\sbom-impact.exe index fetch --ecosystem all
 desktop\dist\sbom-impact.exe index build --ecosystem all
 
@@ -293,7 +294,7 @@ desktop\dist\sbom-impact.exe --webview
 
 补充说明：
 
-- 单一可执行文件：`sbom-impact.exe` 采用控制台子系统，`index` 子命令可直接在 PowerShell 中运行、等待退出码并捕获输出；不带子命令打开原生窗口时，通过 `GetConsoleProcessList` 判断控制台是否为本进程独立所有，是则 `FreeConsole` 释放窗口（双击启动时可能短暂闪一下），从终端启动时保留该终端。
+- 单一可执行文件：`sbom-impact.exe` 按 Windows GUI 子系统构建，窗口模式无控制台；`index` 子命令照常写继承的 stdout 并返回退出码，PowerShell 下在命令末尾接 `| Out-String`（或 `| Out-Host`）即可等待并捕获输出。
 - 桌面端测试：`cd desktop && go test ./...`；静态检查：`go vet ./...`。
 - 图形界面也提供同一套能力：第四个页签「漏洞库」列出 16 个生态的快照/索引状态，可单生态或使用「一键更新」执行增量更新，任务在后台 goroutine 运行并显示进度，完成后自动刷新。
 - 数据库路径可用环境变量 `DATABASE_URL=sqlite:///...` 覆盖；快照与索引目录可用 `OSV_SNAPSHOT_DIR` / `OSV_INDEX_DIR` 或 `--snapshot-dir` / `--index-dir` 指定；`SBOM_IMPACT_ROOT` 可显式指定仓库根目录。

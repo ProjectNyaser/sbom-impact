@@ -81,10 +81,11 @@ sbom-impact/
 pwsh -File desktop/scripts/build.ps1
 
 # 2) 漏洞库数据准备（OSV 快照默认 data/osv-snapshot/<OSVName>/，索引默认 data/osv-index/<id>.sqlite）
-desktop\dist\sbom-impact.exe index fetch --ecosystem all      # 下载全部内置生态 all.zip（或逗号分隔 id）
-desktop\dist\sbom-impact.exe index build --ecosystem all      # 为已有快照的生态建索引（缺快照跳过并提示 fetch）
-desktop\dist\sbom-impact.exe index update --ecosystem all     # 同步 OSV 数据并更新索引
-desktop\dist\sbom-impact.exe index list                       # 表格列出各生态快照/索引状态
+#    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出
+desktop\dist\sbom-impact.exe index fetch --ecosystem all | Out-String      # 下载全部内置生态 all.zip（或逗号分隔 id）
+desktop\dist\sbom-impact.exe index build --ecosystem all | Out-String      # 为已有快照的生态建索引（缺快照跳过并提示 fetch）
+desktop\dist\sbom-impact.exe index update --ecosystem all | Out-String     # 同步 OSV 数据并更新索引
+desktop\dist\sbom-impact.exe index list | Out-String                       # 表格列出各生态快照/索引状态
 
 # 3) 运行（默认原生 UI：不启动 WebView，不监听端口）
 desktop\dist\sbom-impact.exe
@@ -97,7 +98,7 @@ cd desktop
 go test ./...
 ```
 
-`desktop/dist/sbom-impact.exe` 是单个可执行文件，两种用法共用：带 `index …` 子命令时是普通控制台程序（控制台子系统，PowerShell 能等待它结束并捕获输出与退出码）；直接运行（或 `--webview`）打开窗口，如果系统为这个进程新建了独立控制台（双击、资源管理器启动），启动时会立刻释放该控制台窗口（可能一闪而过）；从已有终端启动时则共用那个终端、不隐藏。
+`desktop/dist/sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行（或 `--webview`）打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `desktop\dist\sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
 
 ### index update 同步策略
 

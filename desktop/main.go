@@ -4,11 +4,11 @@
 // and serves /api/v1 over the api scheme. The `index` subcommand fetches OSV
 // snapshots and builds the compact SQLite index.
 //
-// One console-subsystem executable serves both: the index subcommands print
-// and return exit codes like any CLI tool, while the window mode hides the
-// console window Windows created when the process was started without a
-// terminal (for example a double-click in Explorer) and leaves a terminal's
-// own console alone.
+// The executable is built for the Windows GUI subsystem so the window never
+// brings a console along. The index subcommands still write to the inherited
+// stdout and return an exit code; when the caller pipes their output (for
+// example `sbom-impact.exe index list | Out-String` in PowerShell) the shell
+// waits for them and captures both.
 package main
 
 import (
@@ -33,7 +33,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "index" {
 		os.Exit(osvindex.Run(os.Args[2:], os.Stdout))
 	}
-	hideOwnConsole()
 	webviewMode := flag.Bool("webview", false, "show the embedded web frontend in a webview instead of the native UI")
 	flag.Parse()
 

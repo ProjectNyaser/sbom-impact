@@ -35,7 +35,7 @@ Copy-Item -Path (Join-Path $frontend 'dist\*') -Destination $static -Recurse -Fo
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 Push-Location $desktop
 try {
-    go build -trimpath -o (Join-Path $outDir 'sbom-impact.exe') .
+    go build -trimpath -ldflags "-H=windowsgui" -o (Join-Path $outDir 'sbom-impact.exe') .
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 } finally {
     Pop-Location
