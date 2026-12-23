@@ -1,5 +1,5 @@
 // Package paths resolves the data locations shared with the Python backend:
-// repository root, SQLite database, OSV snapshot directory and OSV index.
+// repository root, SQLite database and the OSV data directory.
 package paths
 
 import (
@@ -57,22 +57,13 @@ func resolveFromRoot(raw string) string {
 	return filepath.Join(Root(), raw)
 }
 
-// SnapshotRoot returns OSV_SNAPSHOT_DIR (relative paths resolve against the
-// repository root) or <root>/data/osv-snapshot.
-func SnapshotRoot() string {
-	if raw := strings.TrimSpace(os.Getenv("OSV_SNAPSHOT_DIR")); raw != "" {
+// DataRoot returns OSV_DATA_DIR (relative paths resolve against the repository
+// root) or <root>/data/osv. Each ecosystem stores one SQLite file there.
+func DataRoot() string {
+	if raw := strings.TrimSpace(os.Getenv("OSV_DATA_DIR")); raw != "" {
 		return resolveFromRoot(raw)
 	}
-	return filepath.Join(Root(), "data", "osv-snapshot")
-}
-
-// IndexRoot returns OSV_INDEX_DIR or the "osv-index" directory next to the
-// snapshot directory.
-func IndexRoot() string {
-	if raw := strings.TrimSpace(os.Getenv("OSV_INDEX_DIR")); raw != "" {
-		return resolveFromRoot(raw)
-	}
-	return filepath.Join(filepath.Dir(SnapshotRoot()), "osv-index")
+	return filepath.Join(Root(), "data", "osv")
 }
 
 // DBPath returns DATABASE_URL when it is a sqlite:/// URL, else

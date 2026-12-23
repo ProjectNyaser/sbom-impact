@@ -1,6 +1,5 @@
-// Package osv matches SBOM components against a local OSV snapshot. Matching
-// reads the compact SQLite index when present and falls back to the raw JSON
-// snapshot directory otherwise.
+// Package osv matches SBOM components against the local per-ecosystem OSV
+// SQLite databases.
 package osv
 
 import (
@@ -11,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	_ "modernc.org/sqlite"
 
@@ -20,17 +18,16 @@ import (
 	"sbom-impact/desktop/internal/sbom"
 )
 
-const IndexFormatVersion = "1"
+const IndexFormatVersion = "2"
 
-func SnapshotRoot() string { return paths.SnapshotRoot() }
-func IndexRoot() string    { return paths.IndexRoot() }
+func DataRoot() string { return paths.DataRoot() }
 
-func IndexPath(ecosystemID string) string {
+func DataPath(ecosystemID string) string {
 	name := ecosystemID + ".sqlite"
 	if eco := ecosystem.Get(ecosystemID); eco != nil {
 		name = eco.IndexFile()
 	}
-	return filepath.Join(IndexRoot(), name)
+	return filepath.Join(DataRoot(), name)
 }
 
 type Range struct {
@@ -67,54 +64,24 @@ func NormalizeName(ecosystemID, name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
 
-// SnapshotAvailable reports whether a readable index or raw snapshot directory
-// for the ecosystem exists.
-func SnapshotAvailable(ecosystemID string) bool {
+// DataAvailable reports whether a readable single-file OSV database for the
+// ecosystem exists.
+func DataAvailable(ecosystemID string) bool {
 	if ecosystem.Get(ecosystemID) == nil {
 		return false
 	}
-	conn := openIndex(ecosystemID)
-	if conn != nil {
-		conn.Close()
-		return true
-	}
-	dir := ecosystemDir(ecosystemID)
-	if dir == "" {
+	conn := openData(ecosystemID)
+	if conn == nil {
 		return false
 	}
-	matches, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	return err == nil && len(matches) > 0
-}
-
-func ecosystemDir(ecosystemID string) string {
-	root := SnapshotRoot()
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
-		return ""
-	}
-	wanted := ecosystemID
-	if eco := ecosystem.Get(ecosystemID); eco != nil {
-		wanted = eco.OSVName()
-	}
-	if wanted == "" {
-		wanted = ecosystemID
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return ""
-	}
-	for _, entry := range entries {
-		if entry.IsDir() && strings.EqualFold(entry.Name(), wanted) {
-			return filepath.Join(root, entry.Name())
-		}
-	}
-	return ""
+	conn.Close()
+	return true
 }
 
 // ---------- index reading ----------
 
-func openIndex(ecosystem string) *sql.DB {
-	path := IndexPath(ecosystem)
+func openData(ecosystem string) *sql.DB {
+	path := DataPath(ecosystem)
 	if _, err := os.Stat(path); err != nil {
 		return nil
 	}
@@ -208,138 +175,6 @@ func lookupIndex(conn *sql.DB, pkg string) ([]Entry, error) {
 	return entries, rows.Err()
 }
 
-// ---------- fallback: raw snapshot directory ----------
-
-var rawCache sync.Map // directory -> map[string][]Entry
-
-func loadDirIndex(ecosystemID, directory string) map[string][]Entry {
-	if cached, ok := rawCache.Load(directory); ok {
-		return cached.(map[string][]Entry)
-	}
-	index := map[string][]Entry{}
-	eco := ecosystem.Get(ecosystemID)
-	if eco == nil {
-		rawCache.Store(directory, index)
-		return index
-	}
-	entries, err := os.ReadDir(directory)
-	if err == nil {
-		for _, dirEntry := range entries {
-			if dirEntry.IsDir() || !strings.HasSuffix(strings.ToLower(dirEntry.Name()), ".json") {
-				continue
-			}
-			raw, err := os.ReadFile(filepath.Join(directory, dirEntry.Name()))
-			if err != nil {
-				continue
-			}
-			var record map[string]any
-			if err := json.Unmarshal(raw, &record); err != nil || record == nil {
-				continue
-			}
-			if recordWithdrawn(record) {
-				continue
-			}
-			osvID, _ := record["id"].(string)
-			if osvID == "" {
-				continue
-			}
-			summary, _ := record["summary"].(string)
-			severity := SeverityFromRecord(record)
-			url := firstReference(record)
-			affectedList, _ := record["affected"].([]any)
-			for _, rawAffected := range affectedList {
-				affected, ok := rawAffected.(map[string]any)
-				if !ok {
-					continue
-				}
-				pkg, _ := affected["package"].(map[string]any)
-				if pkg == nil {
-					continue
-				}
-				ecoName, _ := pkg["ecosystem"].(string)
-				if !eco.MatchOSV(ecoName) {
-					continue
-				}
-				pkgName, _ := pkg["name"].(string)
-				name := eco.Normalize(pkgName)
-				if name == "" {
-					continue
-				}
-				var ranges []Range
-				rawRanges, _ := affected["ranges"].([]any)
-				for _, rawRange := range rawRanges {
-					rng, ok := rawRange.(map[string]any)
-					if !ok {
-						continue
-					}
-					var events []string
-					rawEvents, _ := rng["events"].([]any)
-					for _, rawEvent := range rawEvents {
-						event, ok := rawEvent.(map[string]any)
-						if !ok {
-							continue
-						}
-						if v, ok := event["introduced"]; ok {
-							events = append(events, "i:"+fmt.Sprint(v))
-						} else if v, ok := event["fixed"]; ok {
-							events = append(events, "f:"+fmt.Sprint(v))
-						} else if v, ok := event["last_affected"]; ok {
-							events = append(events, "l:"+fmt.Sprint(v))
-						} else if v, ok := event["limit"]; ok {
-							events = append(events, "m:"+fmt.Sprint(v))
-						}
-					}
-					if len(events) > 0 {
-						typ, _ := rng["type"].(string)
-						if typ == "" {
-							typ = "ECOSYSTEM"
-						}
-						ranges = append(ranges, Range{Type: typ, Events: events})
-					}
-				}
-				var versions []string
-				if rawVersions, ok := affected["versions"].([]any); ok {
-					for _, v := range rawVersions {
-						versions = append(versions, fmt.Sprint(v))
-					}
-				}
-				index[name] = append(index[name], Entry{
-					OsvID:    osvID,
-					Summary:  summary,
-					Severity: severity,
-					URL:      url,
-					Ranges:   ranges,
-					Versions: versions,
-				})
-			}
-		}
-	}
-	rawCache.Store(directory, index)
-	return index
-}
-
-func firstReference(record map[string]any) *string {
-	refs, _ := record["references"].([]any)
-	for _, rawRef := range refs {
-		ref, ok := rawRef.(map[string]any)
-		if !ok {
-			continue
-		}
-		if url, ok := ref["url"].(string); ok && url != "" {
-			return &url
-		}
-	}
-	return nil
-}
-
-func fallbackEntries(ecosystem, pkg string) []Entry {
-	dir := ecosystemDir(ecosystem)
-	if dir == "" {
-		return nil
-	}
-	return loadDirIndex(ecosystem, dir)[pkg]
-}
-
 // ---------- matching ----------
 
 // MatchComponents matches SBOM components against the local OSV snapshot.
@@ -361,19 +196,18 @@ func MatchComponents(components []sbom.Component) ([]Hit, error) {
 		}
 		conn, opened := connections[ecosystemID]
 		if !opened {
-			conn = openIndex(ecosystemID)
+			conn = openData(ecosystemID)
 			connections[ecosystemID] = conn
 		}
 		pkg := NormalizeName(ecosystemID, name)
 		var entries []Entry
 		var err error
-		if conn != nil {
-			entries, err = lookupIndex(conn, pkg)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			entries = fallbackEntries(ecosystemID, pkg)
+		if conn == nil {
+			continue
+		}
+		entries, err = lookupIndex(conn, pkg)
+		if err != nil {
+			return nil, err
 		}
 		for _, entry := range entries {
 			affected, fixed := Match(version, ecosystemID, entry.Ranges, entry.Versions)

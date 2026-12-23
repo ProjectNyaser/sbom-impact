@@ -1,6 +1,6 @@
-// Package nativeui is the MyGO native UI of sbom-impact: the three pages
-// (projects, impact report, snapshot history) drawn by package ui, without a
-// webview.
+// Package nativeui is the MyGO native UI of sbom-impact: the four pages
+// (projects, impact report, snapshot history, vulnerability library) drawn by
+// package ui, without a webview.
 package nativeui
 
 import (
@@ -57,8 +57,6 @@ type App struct {
 	indexBusy       *ui.Signal[bool]
 	indexProgress   *ui.Signal[string]
 	indexError      *ui.Signal[string]
-	fetchFn         func(id string, report func(string)) error
-	buildFn         func(id string, force bool) error
 	updateFn        func(id string, report func(string)) error
 }
 

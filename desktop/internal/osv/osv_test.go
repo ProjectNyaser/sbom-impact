@@ -3,6 +3,7 @@ package osv
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -130,54 +131,7 @@ func requestsGitRecord() map[string]any {
 	}
 }
 
-type osvFixture struct {
-	snapshotDir string
-	indexDir    string
-}
-
-func writeSnapshot(t *testing.T) osvFixture {
-	t.Helper()
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "osv-snapshot")
-	index := filepath.Join(base, "osv-index")
-	dirs := map[string][]map[string]any{
-		"npm":  {lodashRecord(), vueRecord(), lastAffectedRecord()},
-		"PyPI": {flaskRecord(), requestsGitRecord()},
-	}
-	for eco, records := range dirs {
-		dir := filepath.Join(snapshot, eco)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		for _, record := range records {
-			raw, _ := json.Marshal(record)
-			if err := os.WriteFile(filepath.Join(dir, record["id"].(string)+".json"), raw, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := os.MkdirAll(index, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("OSV_SNAPSHOT_DIR", snapshot)
-	t.Setenv("OSV_INDEX_DIR", index)
-	return osvFixture{snapshotDir: snapshot, indexDir: index}
-}
-
-func writeIndex(t *testing.T, fixture osvFixture) {
-	t.Helper()
-	records := map[string][]map[string]any{
-		"npm":  {lodashRecord(), vueRecord(), lastAffectedRecord()},
-		"pypi": {flaskRecord(), requestsGitRecord()},
-	}
-	for ecosystem, list := range records {
-		buildTestIndex(t, ecosystem, list, IndexPath(ecosystem))
-	}
-}
-
-// buildTestIndex writes the same meta + vulns layout as the Python
-// build_osv_index.py script.
-func buildTestIndex(t *testing.T, ecosystemID string, records []map[string]any, outPath string) {
+func writeTestData(t *testing.T, ecosystemID, outPath string, records []map[string]any) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -187,115 +141,37 @@ func buildTestIndex(t *testing.T, ecosystemID string, records []map[string]any, 
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`
-		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
-	`); err != nil {
+	if _, err := db.Exec(dataSchema); err != nil {
 		t.Fatal(err)
 	}
 	eco := ecosystem.Get(ecosystemID)
 	if eco == nil {
 		t.Fatalf("unknown ecosystem %s", ecosystemID)
 	}
-	osvEco := eco.OSVName()
+	entryCount := 0
 	for _, record := range records {
 		id, _ := record["id"].(string)
-		summary, _ := record["summary"].(string)
-		severity := SeverityFromRecord(record)
-		url := "https://osv.dev/vulnerability/" + id
-		if refs, ok := record["references"].([]any); ok {
-			for _, rawRef := range refs {
-				if ref, ok := rawRef.(map[string]any); ok {
-					if u, ok := ref["url"].(string); ok && u != "" {
-						url = u
-						break
-					}
-				}
-			}
+		raw, _ := json.Marshal(record)
+		if _, err := db.Exec("INSERT INTO records (id, modified, raw) VALUES (?, ?, ?)", id, "2026-01-01T00:00:00Z", raw); err != nil {
+			t.Fatal(err)
 		}
-		grouped := map[string]map[string][]any{}
-		if affectedList, ok := record["affected"].([]any); ok {
-			for _, rawAffected := range affectedList {
-				affected, ok := rawAffected.(map[string]any)
-				if !ok {
-					continue
-				}
-				pkg, _ := affected["package"].(map[string]any)
-				if pkg == nil {
-					continue
-				}
-				ecoName, _ := pkg["ecosystem"].(string)
-				if !eco.MatchOSV(ecoName) {
-					continue
-				}
-				name, _ := pkg["name"].(string)
-				name = eco.Normalize(name)
-				if name == "" {
-					continue
-				}
-				slot := grouped[name]
-				if slot == nil {
-					slot = map[string][]any{"r": {}, "v": {}}
-					grouped[name] = slot
-				}
-				if ranges, ok := affected["ranges"].([]any); ok {
-					for _, rawRange := range ranges {
-						rng, ok := rawRange.(map[string]any)
-						if !ok {
-							continue
-						}
-						var events []string
-						if rawEvents, ok := rng["events"].([]any); ok {
-							for _, rawEvent := range rawEvents {
-								event, ok := rawEvent.(map[string]any)
-								if !ok {
-									continue
-								}
-								if v, ok := event["introduced"]; ok {
-									events = append(events, "i:"+v.(string))
-								} else if v, ok := event["fixed"]; ok {
-									events = append(events, "f:"+v.(string))
-								} else if v, ok := event["last_affected"]; ok {
-									events = append(events, "l:"+v.(string))
-								} else if v, ok := event["limit"]; ok {
-									events = append(events, "m:"+v.(string))
-								}
-							}
-						}
-						if len(events) > 0 {
-							typ, _ := rng["type"].(string)
-							if typ == "" {
-								typ = "ECOSYSTEM"
-							}
-							slot["r"] = append(slot["r"], []any{typ, events})
-						}
-					}
-				}
-				if versions, ok := affected["versions"].([]any); ok {
-					for _, v := range versions {
-						slot["v"] = append(slot["v"], v)
-					}
-				}
-			}
+		rows, err := recordRows(ecosystemID, record, id)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for name, slot := range grouped {
-			entry := map[string]any{"s": summary, "sev": severity, "u": url}
-			if len(slot["r"]) > 0 {
-				entry["r"] = slot["r"]
-			}
-			if len(slot["v"]) > 0 {
-				entry["v"] = slot["v"]
-			}
-			payload, _ := json.Marshal(entry)
-			if _, err := db.Exec("INSERT OR REPLACE INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", name, id, string(payload)); err != nil {
+		for _, row := range rows {
+			if _, err := db.Exec("INSERT OR REPLACE INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", row[0], row[1], row[2]); err != nil {
 				t.Fatal(err)
 			}
+			entryCount++
 		}
 	}
 	meta := map[string]string{
 		"format_version": IndexFormatVersion,
 		"ecosystem":      ecosystemID,
-		"osv_ecosystem":  osvEco,
+		"osv_ecosystem":  eco.OSVName(),
+		"record_count":   fmt.Sprint(len(records)),
+		"entry_count":    fmt.Sprint(entryCount),
 	}
 	for key, value := range meta {
 		if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
@@ -304,13 +180,19 @@ func buildTestIndex(t *testing.T, ecosystemID string, records []map[string]any, 
 	}
 }
 
+func writeTestDataDir(t *testing.T) {
+	t.Helper()
+	base := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", base)
+	writeTestData(t, "npm", DataPath("npm"), []map[string]any{lodashRecord(), vueRecord(), lastAffectedRecord()})
+	writeTestData(t, "pypi", DataPath("pypi"), []map[string]any{flaskRecord(), requestsGitRecord()})
+}
 func hitKey(h Hit) string {
 	return h.ComponentName + "@" + h.ComponentVersion + "@" + h.OsvID
 }
 
 func TestMatchUsesIndex(t *testing.T) {
-	fixture := writeSnapshot(t)
-	writeIndex(t, fixture)
+	writeTestDataDir(t)
 
 	hits, err := MatchComponents([]sbom.Component{
 		{Name: "lodash", Version: "4.17.20", Ecosystem: "npm"},
@@ -359,45 +241,13 @@ func TestMatchUsesIndex(t *testing.T) {
 	}
 }
 
-func TestMatchFallsBackToRawSnapshot(t *testing.T) {
-	writeSnapshot(t)
-	if _, err := os.Stat(IndexPath("npm")); err == nil {
-		t.Fatal("index should not exist")
-	}
-	hits, err := MatchComponents([]sbom.Component{
-		{Name: "lodash", Version: "4.17.20", Ecosystem: "npm"},
-		{Name: "left-pad", Version: "1.2.0", Ecosystem: "npm"},
-		{Name: "left-pad", Version: "1.2.1", Ecosystem: "npm"},
-	})
+func TestStaleDataFormatIsIgnored(t *testing.T) {
+	writeTestDataDir(t)
+	db, err := sql.Open("sqlite", sqliteWritableDSN(DataPath("npm")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]bool{}
-	for _, h := range hits {
-		got[hitKey(h)] = true
-	}
-	want := map[string]bool{
-		"lodash@4.17.20@GHSA-test-lodash":        true,
-		"left-pad@1.2.0@GHSA-test-last-affected": true,
-	}
-	if len(got) != len(want) {
-		t.Fatalf("got %v", got)
-	}
-	for key := range want {
-		if !got[key] {
-			t.Fatalf("missing %s in %v", key, got)
-		}
-	}
-}
-
-func TestStaleIndexFormatIsIgnored(t *testing.T) {
-	fixture := writeSnapshot(t)
-	writeIndex(t, fixture)
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(IndexPath("npm")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("UPDATE meta SET value = '0' WHERE key = 'format_version'"); err != nil {
+	if _, err := db.Exec("UPDATE meta SET value = '1' WHERE key = 'format_version'"); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -406,43 +256,35 @@ func TestStaleIndexFormatIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hits) != 1 || hits[0].OsvID != "GHSA-test-lodash" {
-		t.Fatalf("got %+v", hits)
+	if len(hits) != 0 {
+		t.Fatalf("stale format should be ignored, got %+v", hits)
 	}
 }
 
-func TestSnapshotAvailableRequiresReadableIndexOrRawDir(t *testing.T) {
-	fixture := writeSnapshot(t)
-	writeIndex(t, fixture)
-	if !SnapshotAvailable("npm") {
-		t.Fatal("npm should be available from index")
+func TestDataAvailableRequiresReadableDatabase(t *testing.T) {
+	writeTestDataDir(t)
+	if !DataAvailable("npm") {
+		t.Fatal("npm should be available")
 	}
-	gone := filepath.Join(t.TempDir(), "gone")
-	t.Setenv("OSV_SNAPSHOT_DIR", gone)
-	t.Setenv("OSV_INDEX_DIR", fixture.indexDir)
-	if !SnapshotAvailable("npm") || !SnapshotAvailable("pypi") {
-		t.Fatal("index alone should make both available")
-	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(IndexPath("npm")))
+	db, err := sql.Open("sqlite", sqliteWritableDSN(DataPath("npm")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("UPDATE meta SET value = '0' WHERE key = 'format_version'"); err != nil {
+	if _, err := db.Exec("UPDATE meta SET value = '1' WHERE key = 'format_version'"); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
-	if SnapshotAvailable("npm") {
-		t.Fatal("stale npm index should not count as available")
+	if DataAvailable("npm") {
+		t.Fatal("stale npm database should not count as available")
 	}
-	if !SnapshotAvailable("pypi") {
+	if !DataAvailable("pypi") {
 		t.Fatal("pypi should still be available")
 	}
 }
 
-func TestMissingSnapshotAndIndexReturnsNoHits(t *testing.T) {
+func TestMissingDataReturnsNoHits(t *testing.T) {
 	base := t.TempDir()
-	t.Setenv("OSV_SNAPSHOT_DIR", filepath.Join(base, "missing"))
-	t.Setenv("OSV_INDEX_DIR", filepath.Join(base, "missing-index"))
+	t.Setenv("OSV_DATA_DIR", filepath.Join(base, "missing"))
 	hits, err := MatchComponents([]sbom.Component{{Name: "lodash", Version: "4.17.20", Ecosystem: "npm"}})
 	if err != nil {
 		t.Fatal(err)

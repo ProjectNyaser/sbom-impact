@@ -1,6 +1,7 @@
 package osv
 
 import (
+	"archive/zip"
 	"bufio"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -23,29 +25,26 @@ import (
 const OSVStorageBase = "https://storage.googleapis.com/osv-vulnerabilities"
 
 const (
-	// WatermarkKey stores the max processed modified timestamp in index meta.
-	WatermarkKey = "watermark"
 	// FullDiffKey stores when the last complete manifest diff/full rebuild ran.
 	FullDiffKey = "full_diff_at"
 	// FullDiffInterval is the periodic fallback interval for a full CSV diff.
 	FullDiffInterval = 7 * 24 * time.Hour
 )
 
-// UpdateOptions configures one update of an ecosystem.
+// UpdateOptions configures one update of an ecosystem's single OSV database.
 //
-// Default: stream modified_id.csv from newest until timestamp < watermark and
-// only fetch those records. When the last full diff is older than
-// FullDiffInterval (or ForceDiff is set), a complete CSV diff catches
-// additions/changes/deletions that streaming can miss. Force (or a missing
-// index/state) downloads all.zip and rebuilds the whole index.
+// Default: stream modified_id.csv from newest until timestamp < the derived
+// watermark (MAX(records.modified)) and only fetch those records. When the
+// last full diff is older than FullDiffInterval (or ForceDiff is set), a
+// complete CSV diff catches additions/changes/deletions that streaming can
+// miss. Force (or missing local data) downloads all.zip and writes the whole
+// database in one transaction.
 type UpdateOptions struct {
-	SnapshotDir string
-	IndexPath   string
-	// BaseURL overrides the OSV archive, metadata CSV and record endpoints;
-	// empty uses the official hosts. Useful for tests with an httptest server.
+	DataDir   string
 	BaseURL   string
 	Client    *http.Client
 	Out       io.Writer
+	Progress  func(downloaded, total int64)
 	Force     bool
 	ForceDiff bool
 	// Now, when set, overrides time.Now for periodic full-diff checks (tests).
@@ -69,10 +68,11 @@ type modifiedEntry struct {
 }
 
 type downloadedRecord struct {
-	csvID   string
-	existed bool
-	raw     []byte
-	record  map[string]any
+	csvID    string
+	modified string
+	existed  bool
+	raw      []byte
+	record   map[string]any
 }
 
 // UpdateEcosystem syncs one ecosystem with OSV.
@@ -86,37 +86,30 @@ func UpdateEcosystem(ecosystemID string, opts UpdateOptions) (UpdateResult, erro
 	if eco == nil {
 		return UpdateResult{}, fmt.Errorf("unsupported ecosystem: %s", ecosystemID)
 	}
-	snapshotDir := opts.SnapshotDir
-	if snapshotDir == "" {
-		snapshotDir = SnapshotRoot()
-	}
 	out := opts.Out
 	if out == nil {
 		out = io.Discard
 	}
-	indexPath := opts.IndexPath
-	if indexPath == "" {
-		indexPath = IndexPath(ecosystemID)
+	dataPath := DataPath(ecosystemID)
+	if opts.DataDir != "" {
+		dataPath = filepath.Join(opts.DataDir, eco.IndexFile())
 	}
 	client := opts.Client
 	if client == nil {
 		client = http.DefaultClient
 	}
 
-	state, stateOK := readFileState(indexPath)
-	snapDir, snapOK := snapshotDirIn(snapshotDir, ecosystemID)
-	watermark := readIndexMeta(indexPath, WatermarkKey)
-	full := opts.Force || !stateOK || len(state) == 0 || !snapOK || countJSONFiles(snapDir) == 0
-	if full {
-		return fullUpdate(ecosystemID, snapshotDir, indexPath, state, opts, out, client, now, started)
+	if opts.Force || !dataUsable(dataPath) {
+		return fullUpdate(ecosystemID, dataPath, opts, out, client, now, started)
 	}
-	if opts.ForceDiff || fullDiffDue(indexPath, now) {
-		return fullDiffUpdate(ecosystemID, snapshotDir, indexDirOf(indexPath), indexPath, state, opts, out, client, now, started)
+	fullDiff := opts.ForceDiff || fullDiffDue(dataPath, now)
+	if !fullDiff {
+		if _, ok := maxModified(dataPath); !ok {
+			fullDiff = true
+		}
 	}
-	return lightIncremental(ecosystemID, snapDir, indexPath, state, watermark, opts, out, client, now, started)
+	return syncFromCSV(ecosystemID, dataPath, fullDiff, opts, out, client, now, started)
 }
-
-func indexDirOf(indexPath string) string { return filepath.Dir(indexPath) }
 
 func roundSeconds(d time.Duration) float64 {
 	return math.Round(d.Seconds()*10) / 10
@@ -237,15 +230,6 @@ func fetchCompleteCSV(ecosystemID, baseURL string, client *http.Client) ([]modif
 	return entries, remote, nil
 }
 
-func fetchHeadCSV(ecosystemID, baseURL string, client *http.Client) (string, error) {
-	head := ""
-	err := streamModifiedCSV(ecosystemID, baseURL, client, func(entry modifiedEntry) (bool, error) {
-		head = entry.rawTime
-		return true, nil
-	})
-	return head, err
-}
-
 func fetchRecord(ecosystemID, id, baseURL string, client *http.Client) ([]byte, map[string]any, error) {
 	target, err := recordURL(ecosystemID, id, baseURL)
 	if err != nil {
@@ -279,31 +263,6 @@ func httpGetBytes(client *http.Client, target string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-func snapshotDirIn(root, ecosystemID string) (string, bool) {
-	eco := ecosystem.Get(ecosystemID)
-	if eco == nil {
-		return "", false
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return "", false
-	}
-	for _, entry := range entries {
-		if entry.IsDir() && strings.EqualFold(entry.Name(), eco.OSVName()) {
-			return filepath.Join(root, entry.Name()), true
-		}
-	}
-	return "", false
-}
-
-func countJSONFiles(dir string) int {
-	matches, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil {
-		return 0
-	}
-	return len(matches)
-}
-
 func safeRecordID(id string) bool {
 	if id == "" || id == "." || id == ".." || strings.Contains(id, "..") {
 		return false
@@ -314,66 +273,54 @@ func safeRecordID(id string) bool {
 	return filepath.Base(id) == id
 }
 
-func writeSnapshotRecord(dir, id string, raw []byte) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".osv-record-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	target := filepath.Join(dir, id+".json")
-	_ = os.Remove(target)
-	return renameWithRetry(tmpPath, target)
-}
-
 func sqliteReadOnlyDSN(path string) string {
 	return "file:" + strings.NewReplacer("?", "%3F", "#", "%23").Replace(filepath.ToSlash(path)) + "?mode=ro"
 }
 
-// ---------- index state/meta helpers ----------
+func sqliteWritableDSN(path string) string {
+	return "file:" + strings.NewReplacer("?", "%3F", "#", "%23").Replace(filepath.ToSlash(path))
+}
 
-func readFileState(indexPath string) (map[string]string, bool) {
-	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(indexPath))
+// ---------- meta/state helpers ----------
+
+func dataUsable(dataPath string) bool {
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dataPath))
 	if err != nil {
-		return nil, false
+		return false
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	var format string
 	if err := db.QueryRow("SELECT value FROM meta WHERE key = 'format_version'").Scan(&format); err != nil || format != IndexFormatVersion {
-		return nil, false
+		return false
 	}
-	rows, err := db.Query("SELECT id, modified FROM file_state")
-	if err != nil {
-		return nil, false
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM records").Scan(&count); err != nil {
+		return false
 	}
-	defer rows.Close()
-	state := map[string]string{}
-	for rows.Next() {
-		var id, modified string
-		if err := rows.Scan(&id, &modified); err != nil {
-			return nil, false
-		}
-		state[id] = modified
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false
-	}
-	return state, true
+	return count > 0
 }
 
-func readIndexMeta(indexPath, key string) string {
-	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(indexPath))
+func maxModified(dataPath string) (string, bool) {
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dataPath))
+	if err != nil {
+		return "", false
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var raw sql.NullString
+	if err := db.QueryRow("SELECT MAX(modified) FROM records").Scan(&raw); err != nil || !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return "", false
+	}
+	wm := strings.TrimSpace(raw.String)
+	if _, err := parseCSVTime(wm); err != nil {
+		return "", false
+	}
+	return wm, true
+}
+
+func readMeta(dataPath, key string) string {
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dataPath))
 	if err != nil {
 		return ""
 	}
@@ -386,8 +333,8 @@ func readIndexMeta(indexPath, key string) string {
 	return strings.TrimSpace(value)
 }
 
-func fullDiffDue(indexPath string, now time.Time) bool {
-	raw := readIndexMeta(indexPath, FullDiffKey)
+func fullDiffDue(dataPath string, now time.Time) bool {
+	raw := readMeta(dataPath, FullDiffKey)
 	if raw == "" {
 		return true
 	}
@@ -398,352 +345,400 @@ func fullDiffDue(indexPath string, now time.Time) bool {
 	return now.Sub(last) >= FullDiffInterval
 }
 
-func ensureFileStateTable(db *sql.DB) error {
-	_, err := db.Exec("CREATE TABLE IF NOT EXISTS file_state (id TEXT PRIMARY KEY, modified TEXT)")
-	return err
+// ---------- full update (all.zip into one transaction) ----------
+
+func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
+	eco := ecosystem.Get(ecosystemID)
+	_, remote, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	if opts.Force {
+		fmt.Fprintf(out, "[%s] full update (force)\n", ecosystemID)
+	} else {
+		fmt.Fprintf(out, "[%s] full update (no local data)\n", ecosystemID)
+	}
+	zipPath, zipBytes, err := downloadAllZip(ecosystemID, opts.BaseURL, client, out, opts.Progress)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	defer os.Remove(zipPath)
+
+	if err := os.MkdirAll(filepath.Dir(dataPath), 0o755); err != nil {
+		return UpdateResult{}, err
+	}
+	tmpPath := dataPath + ".tmp"
+	_ = os.Remove(tmpPath)
+	cleanup := func() {
+		_ = os.Remove(tmpPath)
+	}
+	db, err := sql.Open("sqlite", sqliteWritableDSN(tmpPath))
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA journal_mode=OFF"); err != nil {
+		db.Close()
+		cleanup()
+		return UpdateResult{}, err
+	}
+	if _, err := db.Exec(dataSchema); err != nil {
+		db.Close()
+		cleanup()
+		return UpdateResult{}, err
+	}
+
+	buildMeta := func(records, entryCount, packages int) [][2]string {
+		return [][2]string{
+			{"format_version", IndexFormatVersion},
+			{"ecosystem", ecosystemID},
+			{"osv_ecosystem", eco.OSVName()},
+			{"built_at", now.UTC().Format("2006-01-02T15:04:05Z")},
+			{"record_count", strconv.Itoa(records)},
+			{"entry_count", strconv.Itoa(entryCount)},
+			{"package_count", strconv.Itoa(packages)},
+			{FullDiffKey, now.UTC().Format(time.RFC3339)},
+		}
+	}
+	records, _, _, files, err := importAllZip(db, ecosystemID, zipPath, remote, buildMeta)
+	if err != nil {
+		db.Close()
+		cleanup()
+		return UpdateResult{}, err
+	}
+	if err := db.Close(); err != nil {
+		cleanup()
+		return UpdateResult{}, err
+	}
+	if err := os.Rename(tmpPath, dataPath); err != nil {
+		cleanup()
+		return UpdateResult{}, err
+	}
+	res := UpdateResult{Mode: "full", Records: records, Seconds: roundSeconds(time.Since(started))}
+	fmt.Fprintf(out, "[%s] full: %d records from %d files (%.1f MB) in %.1fs\n", ecosystemID, records, files, float64(zipBytes)/(1024*1024), res.Seconds)
+	return res, nil
 }
 
-func initializeFileState(indexPath, snapshotDir string, remote map[string]string) error {
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(indexPath))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if err := ensureFileStateTable(db); err != nil {
-		return err
-	}
-	files, err := filepath.Glob(filepath.Join(snapshotDir, "*.json"))
-	if err != nil {
-		return err
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM file_state"); err != nil {
-		return err
-	}
-	stmt, err := tx.Prepare("INSERT OR REPLACE INTO file_state (id, modified) VALUES (?, ?)")
-	if err != nil {
-		return err
-	}
-	for _, path := range files {
-		id := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		if id == "" {
-			continue
-		}
-		if _, err := stmt.Exec(id, remote[id]); err != nil {
-			stmt.Close()
+func execMeta(tx *sql.Tx, meta [][2]string) error {
+	for _, kv := range meta {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", kv[0], kv[1]); err != nil {
 			return err
 		}
 	}
-	stmt.Close()
-	return tx.Commit()
+	return nil
 }
 
-func indexRecordCount(indexPath string) (int, error) {
-	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(indexPath))
+// importAllZip reads every .json entry of all.zip and writes records + vulns
+// (and meta) in one SQLite transaction. Withdrawn records are stored in
+// records with no vuln rows.
+func importAllZip(db *sql.DB, ecosystemID, zipPath string, remote map[string]string, buildMeta func(records, entries, packages int) [][2]string) (records, entries, packages, files int, err error) {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return 0, 0, 0, 0, fmt.Errorf("open zip: %w", err)
+	}
+	defer zr.Close()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	defer tx.Rollback()
+	recStmt, err := tx.Prepare("INSERT OR REPLACE INTO records (id, modified, raw) VALUES (?, ?, ?)")
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	defer recStmt.Close()
+	vulnStmt, err := tx.Prepare("INSERT OR REPLACE INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)")
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	defer vulnStmt.Close()
+
+	pkgSet := map[string]bool{}
+	for _, f := range zr.File {
+		rel, pathErr := safeZipPath(f.Name)
+		if pathErr != nil {
+			return 0, 0, 0, 0, pathErr
+		}
+		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(rel), ".json") {
+			continue
+		}
+		rc, openErr := f.Open()
+		if openErr != nil {
+			return 0, 0, 0, 0, openErr
+		}
+		raw, readErr := io.ReadAll(rc)
+		rc.Close()
+		if readErr != nil {
+			return 0, 0, 0, 0, readErr
+		}
+		var record map[string]any
+		if json.Unmarshal(raw, &record) != nil || record == nil {
+			continue
+		}
+		osvID, _ := record["id"].(string)
+		if osvID == "" {
+			osvID = strings.TrimSuffix(path.Base(rel), path.Ext(rel))
+		}
+		rows, rowsErr := recordRows(ecosystemID, record, osvID)
+		if rowsErr != nil {
+			return 0, 0, 0, 0, rowsErr
+		}
+		if _, err := recStmt.Exec(osvID, remote[osvID], raw); err != nil {
+			return 0, 0, 0, 0, err
+		}
+		records++
+		files++
+		for _, row := range rows {
+			if _, err := vulnStmt.Exec(row[0], row[1], row[2]); err != nil {
+				return 0, 0, 0, 0, err
+			}
+			entries++
+			pkgSet[row[0]] = true
+		}
+	}
+	if err := execMeta(tx, buildMeta(records, entries, len(pkgSet))); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	return records, entries, len(pkgSet), files, nil
+}
+
+// ---------- CSV diff (shared by light incremental and periodic full diff) ----------
+
+// syncFromCSV loads modified_id.csv into the temp table incoming and applies
+// the set difference against records. fullDiff reads the whole CSV and also
+// removes records absent remotely; otherwise reading stops below the current
+// watermark (MAX(records.modified)) and no deletions are inferred.
+func syncFromCSV(ecosystemID, dataPath string, fullDiff bool, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
+	db, err := sql.Open("sqlite", sqliteWritableDSN(dataPath))
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("CREATE TEMP TABLE incoming (id TEXT PRIMARY KEY, modified TEXT NOT NULL)"); err != nil {
+		return UpdateResult{}, err
+	}
+	if _, err := db.Exec("DELETE FROM incoming"); err != nil {
+		return UpdateResult{}, err
+	}
+	insertStmt, err := db.Prepare("INSERT OR IGNORE INTO incoming (id, modified) VALUES (?, ?)")
+	if err != nil {
+		return UpdateResult{}, err
+	}
+
+	var wmTime time.Time
+	hasWM := false
+	if !fullDiff {
+		wmText, ok := maxModified(dataPath)
+		if !ok {
+			insertStmt.Close()
+			return UpdateResult{}, fmt.Errorf("cannot derive watermark for %s", ecosystemID)
+		}
+		wmTime, err = parseCSVTime(wmText)
+		if err != nil {
+			insertStmt.Close()
+			return UpdateResult{}, err
+		}
+		hasWM = true
+	}
+	err = streamModifiedCSV(ecosystemID, opts.BaseURL, client, func(entry modifiedEntry) (bool, error) {
+		if hasWM && entry.when.Before(wmTime) {
+			return true, nil
+		}
+		if _, err := insertStmt.Exec(entry.id, entry.rawTime); err != nil {
+			return false, err
+		}
+		return false, nil
+	})
+	insertStmt.Close()
+	if err != nil {
+		return UpdateResult{}, err
+	}
+
+	type changedEntry struct {
+		id       string
+		modified string
+		existed  bool
+	}
+	rows, err := db.Query(`
+		SELECT i.id, i.modified, CASE WHEN r.id IS NULL THEN 0 ELSE 1 END
+		FROM incoming i LEFT JOIN records r ON r.id = i.id
+		WHERE r.id IS NULL OR r.modified != i.modified
+		ORDER BY i.rowid`)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	changed := make([]changedEntry, 0)
+	for rows.Next() {
+		var item changedEntry
+		var existed int
+		if err := rows.Scan(&item.id, &item.modified, &existed); err != nil {
+			rows.Close()
+			return UpdateResult{}, err
+		}
+		item.existed = existed == 1
+		changed = append(changed, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return UpdateResult{}, err
+	}
+	rows.Close()
+
+	removedIDs := make([]string, 0)
+	if fullDiff {
+		rrows, err := db.Query(`
+			SELECT r.id FROM records r LEFT JOIN incoming i ON i.id = r.id
+			WHERE i.id IS NULL ORDER BY r.id`)
+		if err != nil {
+			return UpdateResult{}, err
+		}
+		for rrows.Next() {
+			var id string
+			if err := rrows.Scan(&id); err != nil {
+				rrows.Close()
+				return UpdateResult{}, err
+			}
+			removedIDs = append(removedIDs, id)
+		}
+		if err := rrows.Err(); err != nil {
+			rrows.Close()
+			return UpdateResult{}, err
+		}
+		rrows.Close()
+	}
+
+	mode := "incremental"
+	if fullDiff {
+		mode = "full_diff"
+	}
+	if len(changed) == 0 && len(removedIDs) == 0 {
+		if fullDiff {
+			if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, now.UTC().Format(time.RFC3339)); err != nil {
+				return UpdateResult{}, err
+			}
+		}
+		records, _ := recordCount(dataPath)
+		res := UpdateResult{Mode: mode, Records: records, Seconds: roundSeconds(time.Since(started))}
+		fmt.Fprintf(out, "[%s] %s: added 0, updated 0, removed 0 in %.1fs\n", ecosystemID, mode, res.Seconds)
+		return res, nil
+	}
+
+	downloaded := make([]downloadedRecord, 0, len(changed))
+	for _, item := range changed {
+		if !safeRecordID(item.id) {
+			return UpdateResult{}, fmt.Errorf("unsafe OSV record id: %q", item.id)
+		}
+		raw, record, fetchErr := fetchRecord(ecosystemID, item.id, opts.BaseURL, client)
+		if fetchErr != nil {
+			return UpdateResult{}, fetchErr
+		}
+		downloaded = append(downloaded, downloadedRecord{
+			csvID: item.id, modified: item.modified, existed: item.existed, raw: raw, record: record,
+		})
+	}
+	sort.SliceStable(downloaded, func(i, j int) bool { return downloaded[i].csvID < downloaded[j].csvID })
+
+	added, updated, removed, records, err := applyChanges(db, ecosystemID, downloaded, removedIDs, fullDiff, now)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	res := UpdateResult{Mode: mode, Added: added, Updated: updated, Removed: removed, Records: records, Seconds: roundSeconds(time.Since(started))}
+	fmt.Fprintf(out, "[%s] %s: added %d, updated %d, removed %d in %.1fs\n", ecosystemID, mode, res.Added, res.Updated, res.Removed, res.Seconds)
+	return res, nil
+}
+
+// ---------- shared data application ----------
+
+func recordCount(dataPath string) (int, error) {
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dataPath))
 	if err != nil {
 		return 0, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	var records int
-	err = db.QueryRow("SELECT COUNT(DISTINCT osv_id) FROM vulns").Scan(&records)
+	err = db.QueryRow("SELECT COUNT(*) FROM records").Scan(&records)
 	return records, err
 }
 
-func touchFullDiffMeta(indexPath string, now time.Time) error {
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(indexPath))
+func applyChanges(db *sql.DB, ecosystemID string, downloaded []downloadedRecord, removedIDs []string, fullDiff bool, now time.Time) (added, updated, removed, records int, err error) {
+	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return 0, 0, 0, 0, err
 	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, now.UTC().Format(time.RFC3339))
-	return err
-}
+	defer tx.Rollback()
 
-// ---------- full update (all.zip) ----------
-
-func fullUpdate(ecosystemID, snapshotDir, indexPath string, _ map[string]string, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
-	// Read the complete CSV before all.zip so file_state/watermark can be
-	// initialized from it after the build.
-	entries, remote, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	head := ""
-	if len(entries) > 0 {
-		head = entries[0].rawTime
-	}
-	if opts.Force {
-		fmt.Fprintf(out, "[%s] full update (force)\n", ecosystemID)
-	} else {
-		fmt.Fprintf(out, "[%s] full update (no index state or snapshot)\n", ecosystemID)
-	}
-	if _, err := FetchEcosystem(ecosystemID, FetchOptions{
-		SnapshotDir: snapshotDir,
-		BaseURL:     opts.BaseURL,
-		Client:      opts.Client,
-		Out:         opts.Out,
-	}); err != nil {
-		return UpdateResult{}, err
-	}
-	stats, err := BuildIndex(ecosystemID, snapshotDir, indexPath, true)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	eco := ecosystem.Get(ecosystemID)
-	extractedDir := filepath.Join(snapshotDir, eco.OSVName())
-	if err := initializeFileState(indexPath, extractedDir, remote); err != nil {
-		return UpdateResult{}, err
-	}
-	if err := touchFullDiffMeta(indexPath, now); err != nil {
-		return UpdateResult{}, err
-	}
-	if head != "" {
-		if err := writeMetaKey(indexPath, WatermarkKey, head); err != nil {
-			return UpdateResult{}, err
-		}
-	}
-	res := UpdateResult{
-		Mode:    "full",
-		Records: stats.Records,
-		Seconds: roundSeconds(time.Since(started)),
-	}
-	fmt.Fprintf(out, "[%s] full: %d records in %.1fs\n", ecosystemID, res.Records, res.Seconds)
-	return res, nil
-}
-
-func writeMetaKey(indexPath, key, value string) error {
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(indexPath))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value)
-	return err
-}
-
-// ---------- full CSV diff ----------
-
-func fullDiffUpdate(ecosystemID, snapshotDir, _, indexPath string, state map[string]string, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
-	entries, remote, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	head := ""
-	if len(entries) > 0 {
-		head = entries[0].rawTime
-	}
-	snapDir, _ := snapshotDirIn(snapshotDir, ecosystemID)
-
-	changed := make([]modifiedEntry, 0)
-	for _, entry := range entries {
-		old, exists := state[entry.id]
-		missingFile := false
-		if exists {
-			if _, statErr := os.Stat(filepath.Join(snapDir, entry.id+".json")); statErr != nil {
-				missingFile = true
-			}
-		}
-		if !exists || old != entry.rawTime || missingFile {
-			changed = append(changed, entry)
-		}
-	}
-	removedIDs := make([]string, 0)
-	for id := range state {
-		if _, exists := remote[id]; !exists {
-			removedIDs = append(removedIDs, id)
-		}
-	}
-	sort.Strings(removedIDs)
-
-	if len(changed) == 0 && len(removedIDs) == 0 {
-		if head != "" {
-			_ = writeMetaKey(indexPath, WatermarkKey, head)
-		}
-		_ = touchFullDiffMeta(indexPath, now)
-		records, _ := indexRecordCount(indexPath)
-		res := UpdateResult{Mode: "full_diff", Records: records, Seconds: roundSeconds(time.Since(started))}
-		fmt.Fprintf(out, "[%s] full diff: added 0, updated 0, removed 0 in %.1fs\n", ecosystemID, res.Seconds)
-		return res, nil
-	}
-
-	downloaded := make([]downloadedRecord, 0, len(changed))
-	for _, entry := range changed {
-		if !safeRecordID(entry.id) {
-			return UpdateResult{}, fmt.Errorf("unsafe OSV record id: %q", entry.id)
-		}
-		raw, record, err := fetchRecord(ecosystemID, entry.id, opts.BaseURL, client)
+	for _, item := range downloaded {
+		kind, err := upsertRecord(tx, ecosystemID, item)
 		if err != nil {
-			return UpdateResult{}, err
+			return 0, 0, 0, 0, err
 		}
-		if err := writeSnapshotRecord(snapDir, entry.id, raw); err != nil {
-			return UpdateResult{}, err
+		switch kind {
+		case "added":
+			added++
+		case "updated":
+			updated++
 		}
-		_, existed := state[entry.id]
-		downloaded = append(downloaded, downloadedRecord{csvID: entry.id, existed: existed, raw: raw, record: record})
 	}
 	for _, id := range removedIDs {
-		if !safeRecordID(id) {
-			return UpdateResult{}, fmt.Errorf("unsafe OSV record id: %q", id)
+		if _, err := tx.Exec("DELETE FROM records WHERE id = ?", id); err != nil {
+			return 0, 0, 0, 0, err
 		}
-		if err := os.Remove(filepath.Join(snapDir, id+".json")); err != nil && !os.IsNotExist(err) {
-			return UpdateResult{}, err
+		if _, err := tx.Exec("DELETE FROM vulns WHERE osv_id = ?", id); err != nil {
+			return 0, 0, 0, 0, err
 		}
+		removed++
 	}
-
-	added, updated, removed, records, err := applyIndexDiff(ecosystemID, indexPath, downloaded, removedIDs, entries, remote, head, now)
+	records, err = updateMetaCounts(tx)
 	if err != nil {
-		return UpdateResult{}, err
+		return 0, 0, 0, 0, err
 	}
-	res := UpdateResult{Mode: "full_diff", Added: added, Updated: updated, Removed: removed, Records: records, Seconds: roundSeconds(time.Since(started))}
-	fmt.Fprintf(out, "[%s] full diff: added %d, updated %d, removed %d in %.1fs\n", ecosystemID, res.Added, res.Updated, res.Removed, res.Seconds)
-	return res, nil
+	if fullDiff {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, now.UTC().Format(time.RFC3339)); err != nil {
+			return 0, 0, 0, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	return added, updated, removed, records, nil
 }
 
-// ---------- light incremental (streaming CSV, early stop) ----------
-
-func lightIncremental(ecosystemID, snapDir, indexPath string, state map[string]string, watermark string, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
-	var wmTime time.Time
-	hasWM := watermark != ""
-	if hasWM {
-		var err error
-		wmTime, err = parseCSVTime(watermark)
-		if err != nil {
-			// A malformed watermark falls back to a full CSV diff.
-			return fullDiffUpdate(ecosystemID, filepath.Dir(snapDir), "", indexPath, state, opts, out, client, now, started)
-		}
-	}
-	head := ""
-	changed := make([]modifiedEntry, 0)
-	seen := map[string]bool{}
-	err := streamModifiedCSV(ecosystemID, opts.BaseURL, client, func(entry modifiedEntry) (bool, error) {
-		if head == "" {
-			head = entry.rawTime
-		}
-		if hasWM && entry.when.Before(wmTime) {
-			return true, nil
-		}
-		if seen[entry.id] {
-			return false, nil
-		}
-		seen[entry.id] = true
-		// Already consistent at this timestamp and present locally: skip.
-		if old, ok := state[entry.id]; ok && old == entry.rawTime {
-			if _, err := os.Stat(filepath.Join(snapDir, entry.id+".json")); err == nil {
-				return false, nil
-			}
-		}
-		changed = append(changed, entry)
-		return false, nil
-	})
-	if err != nil {
-		return UpdateResult{}, err
-	}
-
-	if len(changed) == 0 {
-		if head != "" && head != watermark {
-			if err := writeMetaKey(indexPath, WatermarkKey, head); err != nil {
-				return UpdateResult{}, err
-			}
-		}
-		records, _ := indexRecordCount(indexPath)
-		res := UpdateResult{Mode: "incremental", Records: records, Seconds: roundSeconds(time.Since(started))}
-		fmt.Fprintf(out, "[%s] incremental: added 0, updated 0, removed 0 in %.1fs\n", ecosystemID, res.Seconds)
-		return res, nil
-	}
-
-	downloaded := make([]downloadedRecord, 0, len(changed))
-	for _, entry := range changed {
-		if !safeRecordID(entry.id) {
-			return UpdateResult{}, fmt.Errorf("unsafe OSV record id: %q", entry.id)
-		}
-		raw, record, fetchErr := fetchRecord(ecosystemID, entry.id, opts.BaseURL, client)
-		if fetchErr != nil {
-			return UpdateResult{}, fetchErr
-		}
-		if err := writeSnapshotRecord(snapDir, entry.id, raw); err != nil {
-			return UpdateResult{}, err
-		}
-		_, existed := state[entry.id]
-		downloaded = append(downloaded, downloadedRecord{csvID: entry.id, existed: existed, raw: raw, record: record})
-	}
-
-	added, updated, removed, records, err := applyIndexLight(ecosystemID, indexPath, downloaded, changed, head)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	res := UpdateResult{Mode: "incremental", Added: added, Updated: updated, Removed: removed, Records: records, Seconds: roundSeconds(time.Since(started))}
-	fmt.Fprintf(out, "[%s] incremental: added %d, updated %d, removed %d in %.1fs\n", ecosystemID, res.Added, res.Updated, res.Removed, res.Seconds)
-	return res, nil
-}
-
-// ---------- shared index application ----------
-
-func openWritableIndex(indexPath string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(indexPath))
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := ensureFileStateTable(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_vulns_osv_id ON vulns(osv_id)"); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
-}
-
-func replaceRecordRows(tx *sql.Tx, ecosystemID string, item downloadedRecord) (counted bool, kind string, err error) {
+// upsertRecord stores the raw record (even when withdrawn), replaces its vuln
+// rows for non-withdrawn records, and reports whether the record is new.
+func upsertRecord(tx *sql.Tx, ecosystemID string, item downloadedRecord) (kind string, err error) {
 	osvID, _ := item.record["id"].(string)
 	if osvID == "" {
 		osvID = item.csvID
 	}
-	var existedRows int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM vulns WHERE osv_id = ?", osvID).Scan(&existedRows); err != nil {
-		return false, "", err
-	}
-	if _, err := tx.Exec("DELETE FROM vulns WHERE osv_id = ?", osvID); err != nil {
-		return false, "", err
-	}
-	if recordWithdrawn(item.record) {
-		if item.existed || existedRows > 0 {
-			return true, "removed", nil
-		}
-		return false, "", nil
-	}
 	rows, err := recordRows(ecosystemID, item.record, osvID)
 	if err != nil {
-		return false, "", err
+		return "", err
 	}
-	if len(rows) == 0 {
-		if item.existed || existedRows > 0 {
-			return true, "removed", nil
-		}
-		return false, "", nil
+	if _, err := tx.Exec("INSERT OR REPLACE INTO records (id, modified, raw) VALUES (?, ?, ?)", item.csvID, item.modified, item.raw); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec("DELETE FROM vulns WHERE osv_id IN (?, ?)", osvID, item.csvID); err != nil {
+		return "", err
 	}
 	for _, row := range rows {
 		if _, err := tx.Exec("INSERT OR REPLACE INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", row[0], row[1], row[2]); err != nil {
-			return false, "", err
+			return "", err
 		}
 	}
 	if item.existed {
-		return true, "updated", nil
+		return "updated", nil
 	}
-	return true, "added", nil
+	return "added", nil
 }
 
 func updateMetaCounts(tx *sql.Tx) (records int, err error) {
-	if err := tx.QueryRow("SELECT COUNT(DISTINCT osv_id) FROM vulns").Scan(&records); err != nil {
+	if err := tx.QueryRow("SELECT COUNT(*) FROM records").Scan(&records); err != nil {
 		return 0, err
 	}
 	var entriesCount, packagesCount int
@@ -759,134 +754,8 @@ func updateMetaCounts(tx *sql.Tx) (records int, err error) {
 		{"package_count", strconv.Itoa(packagesCount)},
 		{"built_at", time.Now().UTC().Format("2006-01-02T15:04:05Z")},
 	}
-	for _, kv := range meta {
-		if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", kv[0], kv[1]); err != nil {
-			return 0, err
-		}
+	if err := execMeta(tx, meta); err != nil {
+		return 0, err
 	}
 	return records, nil
-}
-
-func applyIndexDiff(ecosystemID, indexPath string, downloaded []downloadedRecord, removedIDs []string, entries []modifiedEntry, remote map[string]string, watermark string, now time.Time) (added, updated, removed, records int, err error) {
-	db, err := openWritableIndex(indexPath)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	defer db.Close()
-	tx, err := db.Begin()
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	defer tx.Rollback()
-
-	for _, item := range downloaded {
-		counted, kind, err := replaceRecordRows(tx, ecosystemID, item)
-		if err != nil {
-			return 0, 0, 0, 0, err
-		}
-		if counted {
-			switch kind {
-			case "added":
-				added++
-			case "updated":
-				updated++
-			case "removed":
-				removed++
-			}
-		}
-	}
-	for _, id := range removedIDs {
-		if _, err := tx.Exec("DELETE FROM vulns WHERE osv_id = ?", id); err != nil {
-			return 0, 0, 0, 0, err
-		}
-		removed++
-	}
-	if _, err := tx.Exec("DELETE FROM file_state"); err != nil {
-		return 0, 0, 0, 0, err
-	}
-	stmt, err := tx.Prepare("INSERT OR REPLACE INTO file_state (id, modified) VALUES (?, ?)")
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	for _, entry := range entries {
-		modified := remote[entry.id]
-		if modified == "" {
-			modified = entry.rawTime
-		}
-		if _, err := stmt.Exec(entry.id, modified); err != nil {
-			stmt.Close()
-			return 0, 0, 0, 0, err
-		}
-	}
-	stmt.Close()
-	records, err = updateMetaCounts(tx)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	if watermark != "" {
-		if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", WatermarkKey, watermark); err != nil {
-			return 0, 0, 0, 0, err
-		}
-	}
-	if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, now.UTC().Format(time.RFC3339)); err != nil {
-		return 0, 0, 0, 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, 0, 0, 0, err
-	}
-	return added, updated, removed, records, nil
-}
-
-func applyIndexLight(ecosystemID, indexPath string, downloaded []downloadedRecord, updates []modifiedEntry, watermark string) (added, updated, removed, records int, err error) {
-	db, err := openWritableIndex(indexPath)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	defer db.Close()
-	tx, err := db.Begin()
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	defer tx.Rollback()
-
-	for _, item := range downloaded {
-		counted, kind, err := replaceRecordRows(tx, ecosystemID, item)
-		if err != nil {
-			return 0, 0, 0, 0, err
-		}
-		if counted {
-			switch kind {
-			case "added":
-				added++
-			case "updated":
-				updated++
-			case "removed":
-				removed++
-			}
-		}
-	}
-	stmt, err := tx.Prepare("INSERT OR REPLACE INTO file_state (id, modified) VALUES (?, ?)")
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	for _, entry := range updates {
-		if _, err := stmt.Exec(entry.id, entry.rawTime); err != nil {
-			stmt.Close()
-			return 0, 0, 0, 0, err
-		}
-	}
-	stmt.Close()
-	records, err = updateMetaCounts(tx)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	if watermark != "" {
-		if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", WatermarkKey, watermark); err != nil {
-			return 0, 0, 0, 0, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, 0, 0, 0, err
-	}
-	return added, updated, removed, records, nil
 }

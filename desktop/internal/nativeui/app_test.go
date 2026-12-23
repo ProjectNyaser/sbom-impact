@@ -28,7 +28,9 @@ func writeNativeIndex(t *testing.T, path, ecosystem string, entries map[string]m
 	defer db.Close()
 	if _, err := db.Exec(`
 		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL, raw BLOB NOT NULL);
 		CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
+		CREATE INDEX idx_vulns_osv_id ON vulns(osv_id);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -37,15 +39,24 @@ func writeNativeIndex(t *testing.T, path, ecosystem string, entries map[string]m
 		"vue":    "GHSA-test-vue",
 		"flask":  "PYSEC-test-flask",
 	}
+	recordIDs := map[string]bool{}
 	for pkg, entry := range entries {
 		payload, _ := json.Marshal(entry)
 		if _, err := db.Exec("INSERT INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", pkg, ids[pkg], string(payload)); err != nil {
 			t.Fatal(err)
 		}
+		recordIDs[ids[pkg]] = true
+	}
+	for id := range recordIDs {
+		if _, err := db.Exec("INSERT INTO records (id, modified, raw) VALUES (?, ?, ?)", id, "2026-01-01T00:00:00Z", []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for key, value := range map[string]string{
-		"format_version": "1",
+		"format_version": "2",
 		"ecosystem":      ecosystem,
+		"record_count":   fmt.Sprint(len(recordIDs)),
+		"entry_count":    fmt.Sprint(len(entries)),
 	} {
 		if _, err := db.Exec("INSERT INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
 			t.Fatal(err)
@@ -57,14 +68,13 @@ func setupNative(t *testing.T) *App {
 	t.Helper()
 	base := t.TempDir()
 	dbPath := filepath.Join(base, "test.db")
-	indexDir := filepath.Join(base, "osv-index")
-	if err := os.MkdirAll(indexDir, 0o755); err != nil {
+	dataDir := filepath.Join(base, "osv")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DATABASE_URL", "sqlite:///"+filepath.ToSlash(dbPath))
-	t.Setenv("OSV_SNAPSHOT_DIR", filepath.Join(base, "osv-snapshot"))
-	t.Setenv("OSV_INDEX_DIR", indexDir)
-	writeNativeIndex(t, filepath.Join(indexDir, "npm.sqlite"), "npm", map[string]map[string]any{
+	t.Setenv("OSV_DATA_DIR", dataDir)
+	writeNativeIndex(t, filepath.Join(dataDir, "npm.sqlite"), "npm", map[string]map[string]any{
 		"lodash": {
 			"s": "Prototype pollution in lodash", "sev": "high", "u": "https://github.com/advisories/GHSA-test-lodash",
 			"r": []any{[]any{"SEMVER", []string{"i:0", "f:4.17.21"}}},
@@ -75,7 +85,7 @@ func setupNative(t *testing.T) *App {
 			"v": []string{"3.5.41"},
 		},
 	})
-	writeNativeIndex(t, filepath.Join(indexDir, "pypi.sqlite"), "pypi", map[string]map[string]any{
+	writeNativeIndex(t, filepath.Join(dataDir, "pypi.sqlite"), "pypi", map[string]map[string]any{
 		"flask": {
 			"s": "Flask issue", "sev": "critical", "u": "https://osv.dev/vulnerability/PYSEC-test-flask",
 			"r": []any{[]any{"ECOSYSTEM", []string{"i:0", "f:3.1.0"}}},
@@ -408,8 +418,8 @@ func TestNativeScanLoadingState(t *testing.T) {
 func TestNativeReportListVirtualizes(t *testing.T) {
 	const total = 1500
 	app := setupNative(t)
-	indexDir := os.Getenv("OSV_INDEX_DIR")
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(indexDir, "npm.sqlite")))
+	dataDir := os.Getenv("OSV_DATA_DIR")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dataDir, "npm.sqlite")))
 	if err != nil {
 		t.Fatal(err)
 	}

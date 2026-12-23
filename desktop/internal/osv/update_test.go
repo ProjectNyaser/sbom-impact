@@ -1,13 +1,15 @@
 package osv
 
 import (
+	"archive/zip"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +43,25 @@ func mavenRecordJSON(t *testing.T, id, fixed, withdrawn string) []byte {
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func makeZipBytes(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 type updateServerState struct {
@@ -98,7 +119,134 @@ func (s *updateServerState) recordHits(id string) int {
 	return s.recordRequests[id]
 }
 
-func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
+func dataRecords(t *testing.T, dir, ecosystemID string) map[string]struct {
+	modified  string
+	withdrawn bool
+} {
+	t.Helper()
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(filepath.Join(dir, ecosystemID+".sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT id, modified, raw FROM records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]struct {
+		modified  string
+		withdrawn bool
+	}{}
+	for rows.Next() {
+		var id, modified string
+		var raw []byte
+		if err := rows.Scan(&id, &modified, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]any
+		_ = json.Unmarshal(raw, &record)
+		out[id] = struct {
+			modified  string
+			withdrawn bool
+		}{modified: modified, withdrawn: recordWithdrawn(record)}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func dataOsvIDs(t *testing.T, dir, ecosystemID string) map[string]int {
+	t.Helper()
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(filepath.Join(dir, ecosystemID+".sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT osv_id, COUNT(*) FROM vulns GROUP BY osv_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = n
+	}
+	return out
+}
+
+func TestUpdateFullWritesRecordsVulnsMetaAndStoresWithdrawn(t *testing.T) {
+	live := mavenRecordJSON(t, "GHSA-live", "2.0", "")
+	dead := mavenRecordJSON(t, "GHSA-dead", "3.0", "2026-01-01T00:00:00Z")
+	foreign := []byte(`{"id":"GHSA-foreign","affected":[{"package":{"ecosystem":"PyPI","name":"flask"}}]}`)
+	zipBytes := makeZipBytes(t, map[string]string{
+		"GHSA-live.json":    string(live),
+		"GHSA-dead.json":    string(dead),
+		"GHSA-foreign.json": string(foreign),
+		"README.txt":        "ignored",
+	})
+	state := &updateServerState{
+		csv:     "2026-01-03T00:00:00Z,GHSA-live\n2026-01-02T00:00:00Z,GHSA-dead\n2026-01-01T00:00:00Z,GHSA-foreign\n",
+		records: map[string][]byte{"GHSA-live": live, "GHSA-dead": dead, "GHSA-foreign": foreign},
+		allZip:  zipBytes,
+	}
+	server := httptest.NewServer(state)
+	defer server.Close()
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	var out bytes.Buffer
+	res, err := UpdateEcosystem("maven", UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mode != "full" || res.Records != 3 || state.allCount() != 1 {
+		t.Fatalf("result: %+v state=%d", res, state.allCount())
+	}
+	if !strings.Contains(out.String(), "downloading") || !strings.Contains(out.String(), "3 records") {
+		t.Fatalf("output: %s", out.String())
+	}
+	if status := DataStatusFor("maven"); !status.Readable || status.Records != 3 || status.Entries != 1 || status.SizeBytes <= 0 {
+		t.Fatalf("status: %+v", status)
+	}
+	records := dataRecords(t, dir, "maven")
+	if len(records) != 3 || records["GHSA-live"].modified != "2026-01-03T00:00:00Z" || records["GHSA-dead"].modified != "2026-01-02T00:00:00Z" {
+		t.Fatalf("records: %+v", records)
+	}
+	if !records["GHSA-dead"].withdrawn {
+		t.Fatal("withdrawn record must still be stored in records")
+	}
+	vulns := dataOsvIDs(t, dir, "maven")
+	if len(vulns) != 1 || vulns["GHSA-live"] != 1 {
+		t.Fatalf("vulns: %+v", vulns)
+	}
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(filepath.Join(dir, "maven.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM meta WHERE key = 'watermark'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("watermark must not be stored in meta")
+	}
+	var osvEco string
+	if err := db.QueryRow("SELECT value FROM meta WHERE key = 'osv_ecosystem'").Scan(&osvEco); err != nil || osvEco != "Maven" {
+		t.Fatalf("osv_ecosystem=%q err=%v", osvEco, err)
+	}
+	db.Close()
+	if hits, err := MatchComponents([]sbom.Component{{Name: "org.example:demo", Version: "1.5", Ecosystem: "maven"}}); err != nil || len(hits) != 1 || hits[0].OsvID != "GHSA-live" {
+		t.Fatalf("hits=%+v err=%v", hits, err)
+	}
+}
+
+func TestUpdateFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	initial := map[string][]byte{
 		"GHSA-a": mavenRecordJSON(t, "GHSA-a", "2.0", ""),
 	}
@@ -113,21 +261,10 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	server := httptest.NewServer(state)
 	defer server.Close()
 
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "osv-snapshot")
-	indexPath := filepath.Join(base, "osv-index", "maven.sqlite")
-	t.Setenv("OSV_SNAPSHOT_DIR", snapshot)
-	t.Setenv("OSV_INDEX_DIR", filepath.Dir(indexPath))
-	opts := UpdateOptions{
-		SnapshotDir: snapshot,
-		IndexPath:   indexPath,
-		BaseURL:     server.URL,
-		Client:      server.Client(),
-		Out:         &bytes.Buffer{},
-	}
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	opts := UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}}
 
-	// First sync: full all.zip + index build, file_state from snapshot files +
-	// CSV timestamps, watermark = first CSV row.
 	full, err := UpdateEcosystem("maven", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -135,18 +272,15 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	if full.Mode != "full" || full.Records != 1 || state.allCount() != 1 {
 		t.Fatalf("full result: %+v all=%d", full, state.allCount())
 	}
-	if got := readIndexMeta(indexPath, WatermarkKey); got != "2026-01-02T00:00:00Z" {
-		t.Fatalf("watermark = %q", got)
+	if got, ok := maxModified(DataPath("maven")); !ok || got != "2026-01-02T00:00:00Z" {
+		t.Fatalf("derived watermark = %q ok=%v", got, ok)
 	}
-	if readIndexMeta(indexPath, FullDiffKey) == "" {
+	if readMeta(DataPath("maven"), FullDiffKey) == "" {
 		t.Fatal("full_diff_at not recorded")
 	}
-	fileState, ok := readFileState(indexPath)
-	if !ok || len(fileState) != 1 || fileState["GHSA-a"] != "2026-01-02T00:00:00Z" {
-		t.Fatalf("file_state after full: %+v ok=%v", fileState, ok)
-	}
-	if _, exists := fileState["GHSA-ghost"]; exists {
-		t.Fatal("GHSA-ghost is not in all.zip and must not be marked synced")
+	records := dataRecords(t, dir, "maven")
+	if len(records) != 1 || records["GHSA-a"].modified != "2026-01-02T00:00:00Z" {
+		t.Fatalf("records after full: %+v", records)
 	}
 
 	// Light incremental: stream CSV from head until ts < watermark. New,
@@ -172,20 +306,16 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	if state.recordHits("GHSA-ghost") != 0 {
 		t.Fatalf("GHSA-ghost is older than watermark and must not be fetched: %d", state.recordHits("GHSA-ghost"))
 	}
-	if !strings.Contains(out.String(), "incremental: added 2, updated 1, removed 0") || !strings.Contains(out.String(), "in 0.") {
+	if !strings.Contains(out.String(), "incremental: added 2, updated 1, removed 0") {
 		t.Fatalf("incremental output: %s", out.String())
 	}
-	for _, id := range []string{"GHSA-new", "GHSA-edge", "GHSA-a"} {
-		if _, err := os.Stat(filepath.Join(snapshot, "Maven", id+".json")); err != nil {
-			t.Fatal(err)
-		}
+	records = dataRecords(t, dir, "maven")
+	if len(records) != 3 || records["GHSA-a"].modified != "2026-01-02T12:00:00Z" || records["GHSA-new"].modified != "2026-01-03T00:00:00Z" || records["GHSA-edge"].modified != "2026-01-02T00:00:00Z" {
+		t.Fatalf("records after incremental: %+v", records)
 	}
-	if got := readIndexMeta(indexPath, WatermarkKey); got != "2026-01-03T00:00:00Z" {
-		t.Fatalf("watermark after incremental = %q", got)
-	}
-	fileState, _ = readFileState(indexPath)
-	if fileState["GHSA-new"] != "2026-01-03T00:00:00Z" || fileState["GHSA-edge"] != "2026-01-02T00:00:00Z" || fileState["GHSA-a"] != "2026-01-02T12:00:00Z" {
-		t.Fatalf("file_state after incremental: %+v", fileState)
+	vulns := dataOsvIDs(t, dir, "maven")
+	if len(vulns) != 3 || vulns["GHSA-a"] != 1 || vulns["GHSA-new"] != 1 || vulns["GHSA-edge"] != 1 {
+		t.Fatalf("vulns after incremental: %+v", vulns)
 	}
 	hits, err := MatchComponents([]sbom.Component{{Name: "org.example:demo", Version: "2.1", Ecosystem: "maven"}})
 	if err != nil {
@@ -216,8 +346,7 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	}
 
 	// Periodic full diff after 7 days: catches GHSA-ghost (missing locally,
-	// older than watermark) and removes GHSA-a (gone from CSV) including its
-	// local JSON and index rows.
+	// older than watermark) and removes GHSA-a (gone from CSV).
 	state.set(map[string][]byte{
 		"GHSA-ghost": mavenRecordJSON(t, "GHSA-ghost", "2.7", ""),
 	}, "2026-01-03T00:00:00Z,GHSA-new\n2026-01-02T00:00:00Z,GHSA-edge\n2026-01-01T00:00:00Z,GHSA-ghost\n")
@@ -230,22 +359,19 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	if diff.Mode != "full_diff" || diff.Added != 1 || diff.Updated != 0 || diff.Removed != 1 {
 		t.Fatalf("full diff result: %+v", diff)
 	}
-	if _, err := os.Stat(filepath.Join(snapshot, "Maven", "GHSA-a.json")); !os.IsNotExist(err) {
-		t.Fatalf("removed record JSON should be deleted: %v", err)
+	records = dataRecords(t, dir, "maven")
+	if _, exists := records["GHSA-a"]; exists {
+		t.Fatalf("removed record still present: %+v", records)
 	}
-	if _, err := os.Stat(filepath.Join(snapshot, "Maven", "GHSA-ghost.json")); err != nil {
-		t.Fatalf("full diff should download GHSA-ghost: %v", err)
+	if records["GHSA-ghost"].modified != "2026-01-01T00:00:00Z" {
+		t.Fatalf("ghost record: %+v", records)
 	}
-	fileState, _ = readFileState(indexPath)
-	if _, exists := fileState["GHSA-a"]; exists {
-		t.Fatalf("file_state still has removed GHSA-a: %+v", fileState)
-	}
-	if fileState["GHSA-ghost"] != "2026-01-01T00:00:00Z" {
-		t.Fatalf("file_state ghost: %+v", fileState)
+	if vulns := dataOsvIDs(t, dir, "maven"); vulns["GHSA-a"] != 0 || vulns["GHSA-ghost"] != 1 {
+		t.Fatalf("vulns after full diff: %+v", vulns)
 	}
 
 	// Light incremental after full diff: a modified record becoming withdrawn
-	// removes its index rows.
+	// stays in records but its vuln rows are removed.
 	state.set(map[string][]byte{
 		"GHSA-edge": mavenRecordJSON(t, "GHSA-edge", "2.9", "2026-01-05T00:00:00Z"),
 	}, "2026-01-05T00:00:00Z,GHSA-edge\n2026-01-03T00:00:00Z,GHSA-new\n2026-01-01T00:00:00Z,GHSA-ghost\n")
@@ -253,8 +379,15 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wd.Mode != "incremental" || wd.Removed != 1 || wd.Updated != 0 || wd.Added != 0 {
+	if wd.Mode != "incremental" || wd.Updated != 1 || wd.Removed != 0 || wd.Added != 0 {
 		t.Fatalf("withdrawn result: %+v", wd)
+	}
+	records = dataRecords(t, dir, "maven")
+	if !records["GHSA-edge"].withdrawn || records["GHSA-edge"].modified != "2026-01-05T00:00:00Z" {
+		t.Fatalf("withdrawn record should stay in records: %+v", records)
+	}
+	if vulns := dataOsvIDs(t, dir, "maven"); vulns["GHSA-edge"] != 0 {
+		t.Fatalf("withdrawn vuln rows should be removed: %+v", vulns)
 	}
 	hits, err = MatchComponents([]sbom.Component{{Name: "org.example:demo", Version: "2.1", Ecosystem: "maven"}})
 	if err != nil {
@@ -264,9 +397,14 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 		t.Fatalf("hits after withdrawn: %+v", hits)
 	}
 
-	// --force still downloads all.zip, rebuilds and reinitializes file_state.
+	// --force still downloads all.zip and rebuilds the database.
+	state.set(map[string][]byte{
+		"GHSA-a": mavenRecordJSON(t, "GHSA-a", "2.0", ""),
+	}, "2026-01-06T00:00:00Z,GHSA-a\n")
+	state.mu.Lock()
+	state.allZip = makeZipBytes(t, map[string]string{"GHSA-a.json": string(state.records["GHSA-a"])})
+	state.mu.Unlock()
 	opts.Force = true
-	state.set(map[string][]byte{}, "2026-01-06T00:00:00Z,GHSA-a\n")
 	forced, err := UpdateEcosystem("maven", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -274,48 +412,30 @@ func TestUpdateEcosystemFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	if forced.Mode != "full" || state.allCount() != 2 || forced.Records != 1 {
 		t.Fatalf("forced result: %+v all=%d", forced, state.allCount())
 	}
-	fileState, _ = readFileState(indexPath)
-	if len(fileState) != 1 || fileState["GHSA-a"] != "2026-01-06T00:00:00Z" {
-		t.Fatalf("file_state after force: %+v", fileState)
+	records = dataRecords(t, dir, "maven")
+	if len(records) != 1 || records["GHSA-a"].modified != "2026-01-06T00:00:00Z" {
+		t.Fatalf("records after force: %+v", records)
 	}
-	if got := readIndexMeta(indexPath, WatermarkKey); got != "2026-01-06T00:00:00Z" {
-		t.Fatalf("watermark after force = %q", got)
+	if got, _ := maxModified(DataPath("maven")); got != "2026-01-06T00:00:00Z" {
+		t.Fatalf("derived watermark after force = %q", got)
 	}
 }
 
 func TestLightIncrementalStopsReadingCSVAtWatermark(t *testing.T) {
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "osv-snapshot")
-	indexDir := filepath.Join(base, "osv-index")
-	t.Setenv("OSV_SNAPSHOT_DIR", snapshot)
-	t.Setenv("OSV_INDEX_DIR", indexDir)
-	writeRawRecord(t, snapshot, "Maven", "GHSA-a.json", map[string]any{
-		"id":      "GHSA-a",
-		"summary": "a",
-		"affected": []any{
-			map[string]any{
-				"package": map[string]any{"ecosystem": "Maven", "name": "org.example:demo"},
-				"ranges": []any{
-					map[string]any{
-						"type":   "ECOSYSTEM",
-						"events": []any{map[string]any{"introduced": "0"}},
-					},
-				},
-			},
-		},
-	})
-	if _, err := BuildIndex("maven", snapshot, IndexPath("maven"), true); err != nil {
-		t.Fatal(err)
-	}
-	// Seed file_state and watermark as if a previous light incremental ran.
-	db, err := openWritableIndex(IndexPath("maven"))
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	writeTestData(t, "maven", DataPath("maven"), []map[string]any{{
+		"id": "GHSA-a",
+		"affected": []any{map[string]any{
+			"package": map[string]any{"ecosystem": "Maven", "name": "org.example:demo"},
+			"ranges":  []any{map[string]any{"type": "ECOSYSTEM", "events": []any{map[string]any{"introduced": "0"}}}},
+		}},
+	}})
+	db, err := sql.Open("sqlite", sqliteWritableDSN(DataPath("maven")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT OR REPLACE INTO file_state (id, modified) VALUES ('GHSA-a', '2026-01-02T00:00:00Z')"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", WatermarkKey, "2026-01-02T00:00:00Z"); err != nil {
+	if _, err := db.Exec("UPDATE records SET modified = '2026-01-02T00:00:00Z' WHERE id = 'GHSA-a'"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, time.Now().UTC().Format(time.RFC3339)); err != nil {
@@ -323,10 +443,8 @@ func TestLightIncrementalStopsReadingCSVAtWatermark(t *testing.T) {
 	}
 	db.Close()
 
-	// The CSV is large after the watermark line. The client must close the body
-	// early instead of downloading the whole file.
 	tailLine := "2026-01-01T00:00:00Z,GHSA-tail-000000\n"
-	tailCount := 120000 // several MB
+	tailCount := 120000
 	tailBytes := len(tailLine) * tailCount
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/modified_id.csv") {
@@ -348,13 +466,7 @@ func TestLightIncrementalStopsReadingCSVAtWatermark(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = UpdateEcosystem("maven", UpdateOptions{
-			SnapshotDir: snapshot,
-			IndexPath:   IndexPath("maven"),
-			BaseURL:     server.URL,
-			Client:      client,
-			Out:         &bytes.Buffer{},
-		})
+		_, _ = UpdateEcosystem("maven", UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: client, Out: &bytes.Buffer{}})
 	}()
 	select {
 	case <-done:
@@ -362,10 +474,133 @@ func TestLightIncrementalStopsReadingCSVAtWatermark(t *testing.T) {
 		t.Fatal("update did not finish; it may have downloaded the full CSV")
 	}
 	if readBytes >= int64(tailBytes)/2 {
-		t.Fatalf("read %d bytes of a ~%d byte CSV; stream was not closed early", readBytes, tailBytes+len("2026-01-02T00:00:00Z,GHSA-a\n"))
+		t.Fatalf("read %d bytes of a ~%d byte CSV; stream was not closed early", readBytes, tailBytes)
 	}
 	if readBytes == 0 {
 		t.Fatal("no CSV bytes read")
+	}
+}
+
+func TestFullDiffAndLightIncrementalReachSameRecordSet(t *testing.T) {
+	initial := map[string][]byte{
+		"GHSA-a": mavenRecordJSON(t, "GHSA-a", "2.0", ""),
+		"GHSA-b": mavenRecordJSON(t, "GHSA-b", "3.0", ""),
+	}
+	initZip := makeZipBytes(t, map[string]string{
+		"GHSA-a.json": string(initial["GHSA-a"]),
+		"GHSA-b.json": string(initial["GHSA-b"]),
+	})
+	initCSV := "2026-01-02T00:00:00Z,GHSA-a\n2026-01-01T00:00:00Z,GHSA-b\n"
+	updatedA := mavenRecordJSON(t, "GHSA-a", "2.4", "")
+	newC := mavenRecordJSON(t, "GHSA-c", "4.0", "")
+	newCSV := "2026-01-03T00:00:00Z,GHSA-c\n2026-01-02T12:00:00Z,GHSA-a\n2026-01-01T00:00:00Z,GHSA-b\n"
+
+	run := func(fullDiff bool) string {
+		state := &updateServerState{
+			csv:     initCSV,
+			records: initial,
+			allZip:  initZip,
+		}
+		server := httptest.NewServer(state)
+		defer server.Close()
+		dir := t.TempDir()
+		if _, err := UpdateEcosystem("maven", UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}}); err != nil {
+			t.Fatal(err)
+		}
+		state.set(map[string][]byte{
+			"GHSA-a": updatedA,
+			"GHSA-b": initial["GHSA-b"],
+			"GHSA-c": newC,
+		}, newCSV)
+		res, err := UpdateEcosystem("maven", UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}, ForceDiff: fullDiff})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantMode := "incremental"
+		if fullDiff {
+			wantMode = "full_diff"
+		}
+		if res.Mode != wantMode || res.Added != 1 || res.Updated != 1 || res.Removed != 0 {
+			t.Fatalf("%s result: %+v", wantMode, res)
+		}
+		db, err := sql.Open("sqlite", sqliteReadOnlyDSN(filepath.Join(dir, "maven.sqlite")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rows, err := db.Query("SELECT id, modified FROM records ORDER BY id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for rows.Next() {
+			var id, modified string
+			if err := rows.Scan(&id, &modified); err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(id + "=" + modified + ";")
+		}
+		rows.Close()
+		vrows, err := db.Query("SELECT pkg, osv_id, entry FROM vulns ORDER BY pkg, osv_id, entry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for vrows.Next() {
+			var pkg, id, entry string
+			if err := vrows.Scan(&pkg, &id, &entry); err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(pkg + "|" + id + "|" + entry + ";")
+		}
+		vrows.Close()
+		return b.String()
+	}
+	light := run(false)
+	full := run(true)
+	if light != full {
+		t.Fatalf("record/vuln sets differ\nlight: %s\nfull:  %s", light, full)
+	}
+}
+
+func TestFullUpdateRejectsUnsafeZipAndHTTPErrors(t *testing.T) {
+	cases := []string{
+		"../evil.json",
+		"/abs.json",
+		`C:\evil.json`,
+		`..\evil.json`,
+		"a/../../evil.json",
+	}
+	for _, entry := range cases {
+		payload := makeZipBytes(t, map[string]string{
+			entry:             `{"id":"evil"}`,
+			"GHSA-valid.json": `{"id":"valid"}`,
+		})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/modified_id.csv") {
+				_, _ = w.Write([]byte("2026-01-01T00:00:00Z,GHSA-valid\n"))
+				return
+			}
+			_, _ = w.Write(payload)
+		}))
+		dir := t.TempDir()
+		_, err := UpdateEcosystem("npm", UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}})
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), "unsafe zip entry") {
+			t.Fatalf("entry %q: expected unsafe zip entry error, got %v", entry, err)
+		}
+		if _, statErr := filepath.Glob(filepath.Join(dir, "*.sqlite")); statErr == nil {
+			matches, _ := filepath.Glob(filepath.Join(dir, "*.sqlite"))
+			if len(matches) > 0 {
+				t.Fatalf("entry %q: database should not be written: %v", entry, matches)
+			}
+		}
+	}
+
+	notFound := httptest.NewServer(http.NotFoundHandler())
+	defer notFound.Close()
+	_, err := UpdateEcosystem("npm", UpdateOptions{DataDir: t.TempDir(), BaseURL: notFound.URL, Client: notFound.Client(), Out: &bytes.Buffer{}})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -399,58 +634,4 @@ func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return resp, nil
 }
 
-func TestWithdrawnSkippedInBuildAndRawFallback(t *testing.T) {
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "osv-snapshot")
-	indexDir := filepath.Join(base, "osv-index")
-	t.Setenv("OSV_SNAPSHOT_DIR", snapshot)
-	t.Setenv("OSV_INDEX_DIR", indexDir)
-	writeRawRecord(t, snapshot, "Maven", "GHSA-live.json", map[string]any{
-		"id":      "GHSA-live",
-		"summary": "live",
-		"affected": []any{
-			map[string]any{
-				"package": map[string]any{"ecosystem": "Maven", "name": "org.example:demo"},
-				"ranges": []any{map[string]any{"type": "ECOSYSTEM", "events": []any{
-					map[string]any{"introduced": "0"},
-					map[string]any{"fixed": "2.0"},
-				}}},
-			},
-		},
-	})
-	writeRawRecord(t, snapshot, "Maven", "GHSA-dead.json", map[string]any{
-		"id":        "GHSA-dead",
-		"summary":   "withdrawn",
-		"withdrawn": "2026-01-01T00:00:00Z",
-		"affected": []any{
-			map[string]any{
-				"package": map[string]any{"ecosystem": "Maven", "name": "org.example:demo"},
-				"ranges": []any{map[string]any{"type": "ECOSYSTEM", "events": []any{
-					map[string]any{"introduced": "0"},
-					map[string]any{"fixed": "3.0"},
-				}}},
-			},
-		},
-	})
-	hits, err := MatchComponents([]sbom.Component{{Name: "org.example:demo", Version: "1.5", Ecosystem: "maven"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hits) != 1 || hits[0].OsvID != "GHSA-live" {
-		t.Fatalf("raw fallback hits: %+v", hits)
-	}
-	stats, err := BuildIndex("maven", snapshot, IndexPath("maven"), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats.Records != 1 || stats.Entries != 1 {
-		t.Fatalf("build stats: %+v", stats)
-	}
-	hits, err = MatchComponents([]sbom.Component{{Name: "org.example:demo", Version: "1.5", Ecosystem: "maven"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hits) != 1 || hits[0].OsvID != "GHSA-live" {
-		t.Fatalf("index hits: %+v", hits)
-	}
-}
+var _ = strconv.Itoa

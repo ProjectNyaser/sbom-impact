@@ -12,42 +12,23 @@ import (
 	"sbom-impact/desktop/internal/paths"
 )
 
-// IndexRow is one ecosystem's snapshot/index state shown on the 漏洞库 page.
+// IndexRow is one ecosystem's OSV database state shown on the 漏洞库 page.
 type IndexRow struct {
-	ID             string
-	OSVName        string
-	SnapshotExists bool
-	SnapshotFiles  int
-	IndexExists    bool
-	IndexReadable  bool
-	IndexRecords   int
-	IndexSize      int64
-	Status         string
+	ID      string
+	OSVName string
+	Ready   bool
+	Records int
+	Entries int
+	Size    int64
+	Status  string
+	Path    string
 }
 
 func (a *App) initIndexHooks() {
-	a.fetchFn = func(id string, report func(string)) error {
-		_, err := osv.FetchEcosystem(id, osv.FetchOptions{
-			SnapshotDir: paths.SnapshotRoot(),
-			Progress: func(done, total int64) {
-				if total > 0 {
-					report(fmt.Sprintf("正在下载 %s … %.1f/%.1f MB", id, float64(done)/(1024*1024), float64(total)/(1024*1024)))
-				} else {
-					report(fmt.Sprintf("正在下载 %s … %.1f MB", id, float64(done)/(1024*1024)))
-				}
-			},
-		})
-		return err
-	}
-	a.buildFn = func(id string, force bool) error {
-		_, err := osv.BuildIndex(id, paths.SnapshotRoot(), osv.IndexPath(id), force)
-		return err
-	}
 	a.updateFn = func(id string, report func(string)) error {
 		_, err := osv.UpdateEcosystem(id, osv.UpdateOptions{
-			SnapshotDir: paths.SnapshotRoot(),
-			IndexPath:   osv.IndexPath(id),
-			Out:         &indexLineWriter{report: report},
+			DataDir: paths.DataRoot(),
+			Out:     &indexLineWriter{report: report},
 		})
 		return err
 	}
@@ -77,46 +58,36 @@ func (w *indexLineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// reloadIndex reads snapshot/index status for every registered ecosystem.
+// reloadIndex reads the single-file OSV database status for every ecosystem.
 func (a *App) reloadIndex() {
 	rows := make([]IndexRow, 0, len(ecosystem.All()))
 	ready := 0
 	for _, eco := range ecosystem.All() {
 		id := eco.ID()
-		snap := osv.SnapshotStatusFor(id)
-		idx := osv.IndexStatusFor(id)
-		status := "缺快照"
-		if idx.Readable {
-			status = "就绪"
+		status := osv.DataStatusFor(id)
+		stateText := "未准备"
+		if status.Readable {
+			stateText = "就绪"
 			ready++
-		} else if snap.Exists && snap.Files > 0 {
-			status = "缺索引"
 		}
 		rows = append(rows, IndexRow{
-			ID:             id,
-			OSVName:        eco.OSVName(),
-			SnapshotExists: snap.Exists,
-			SnapshotFiles:  snap.Files,
-			IndexExists:    idx.Exists,
-			IndexReadable:  idx.Readable,
-			IndexRecords:   idx.Records,
-			IndexSize:      idx.SizeBytes,
-			Status:         status,
+			ID:      id,
+			OSVName: eco.OSVName(),
+			Ready:   status.Readable,
+			Records: status.Records,
+			Entries: status.Entries,
+			Size:    status.SizeBytes,
+			Status:  stateText,
+			Path:    status.Path,
 		})
 	}
 	a.indexRows.Set(rows)
 	a.indexReadyCount.Set(ready)
 }
 
-func (a *App) startIndexFetch(id string, c *ui.Context) {
-	a.startIndexOp(c, "正在下载 "+id+" …", func(report func(string)) error {
-		return a.fetchFn(id, report)
-	})
-}
-
-func (a *App) startIndexBuild(id string, force bool, c *ui.Context) {
-	a.startIndexOp(c, "正在构建 "+id+" 索引…", func(report func(string)) error {
-		return a.buildFn(id, force)
+func (a *App) startIndexUpdateOne(id string, c *ui.Context) {
+	a.startIndexOp(c, "开始更新 "+id+" …", func(report func(string)) error {
+		return a.updateFn(id, report)
 	})
 }
 
@@ -133,9 +104,9 @@ func (a *App) startIndexUpdate(c *ui.Context) {
 	})
 }
 
-// startIndexOp runs fetch/build work on a goroutine. Only one index job runs
-// at a time; callbacks are dropped after the window closes or a newer job
-// starts, and state refreshes automatically when the job succeeds.
+// startIndexOp runs update work on a goroutine. Only one index job runs at a
+// time; callbacks are dropped after the window closes or a newer job starts,
+// and state refreshes automatically when the job succeeds.
 func (a *App) startIndexOp(c *ui.Context, initial string, work func(report func(string)) error) {
 	if a.closed || a.indexBusy.Peek() {
 		return
@@ -180,7 +151,7 @@ func (a *App) indexPane(c *ui.Context) {
 	ui.Column().Style(paneStyle).Children(func() {
 		ui.Column().Style(s.Gap(2)).Children(func() {
 			ui.Text("漏洞库").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-			ui.Text("所有内置生态的本地 OSV 快照与索引状态；默认全量，不提供勾选启用。").Style(mutedStyle)
+			ui.Text("每个内置生态一个本地 OSV SQLite 文件；默认全量更新，不提供勾选启用。").Style(mutedStyle)
 		})
 
 		ui.Column().Style(cardStyle).Children(func() {
@@ -205,10 +176,11 @@ func (a *App) indexPane(c *ui.Context) {
 
 		ui.Column().Style(listCard).Children(func() {
 			ui.Row().Style(tableHeadRow).Children(func() {
-				ui.Text("生态").Style(s.Width(150), mutedStyle)
-				ui.Text("快照").Style(s.Width(120), mutedStyle)
-				ui.Text("索引").Style(s.Width(180), mutedStyle)
+				ui.Text("生态").Style(s.Width(130), mutedStyle)
+				ui.Text("OSV 名称").Style(s.Width(130), mutedStyle)
 				ui.Text("状态").Style(s.Width(70), mutedStyle)
+				ui.Text("记录数").Style(s.Width(80), mutedStyle)
+				ui.Text("文件大小").Style(s.Width(90), mutedStyle)
 				ui.Text("操作").Style(s.Grow(1), mutedStyle)
 			})
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -223,31 +195,22 @@ func (a *App) indexPane(c *ui.Context) {
 }
 
 func (a *App) indexRow(row IndexRow, c *ui.Context) {
-	snapshotText := "未下载"
-	if row.SnapshotExists {
-		snapshotText = fmt.Sprintf("%d 个文件", row.SnapshotFiles)
-	}
-	indexText := "未构建"
-	if row.IndexReadable {
-		indexText = fmt.Sprintf("%d 条 · %.1f MB", row.IndexRecords, float64(row.IndexSize)/(1024*1024))
-	} else if row.IndexExists {
-		indexText = "不可读"
+	recordsText := "—"
+	sizeText := "—"
+	if row.Ready {
+		recordsText = fmt.Sprint(row.Records)
+		sizeText = fmt.Sprintf("%.1f MB", float64(row.Size)/(1024*1024))
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Width(150), s.Gap(1)).Children(func() {
-			ui.Text(row.ID).Style(s.FontWeight(s.Semibold), s.FontSize(13))
-			ui.Text(row.OSVName).Style(mutedStyle)
-		})
-		ui.Text(snapshotText).Style(s.Width(120), s.FontSize(12))
-		ui.Text(indexText).Style(s.Width(180), s.FontSize(12))
-		ui.Badge(row.Status)
+		ui.Text(row.ID).Style(s.Width(130), s.FontWeight(s.Semibold), s.FontSize(13))
+		ui.Text(row.OSVName).Style(s.Width(130), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Box().Style(s.Width(70)).Children(func() { ui.Badge(row.Status) })
+		ui.Text(recordsText).Style(s.Width(80), s.FontSize(12))
+		ui.Text(sizeText).Style(s.Width(90), s.FontSize(12))
 		ui.Row().Style(s.Grow(1), s.Gap(6)).Children(func() {
-			ui.Button("下载快照 " + row.ID).
+			ui.Button("更新 " + row.ID).
 				Disabled(func() bool { return a.indexBusy.Get() }).
-				OnClick(func() { a.startIndexFetch(row.ID, c) })
-			ui.Button("构建索引 " + row.ID).
-				Disabled(func() bool { return a.indexBusy.Get() }).
-				OnClick(func() { a.startIndexBuild(row.ID, false, c) })
+				OnClick(func() { a.startIndexUpdateOne(row.ID, c) })
 		})
 	})
 }

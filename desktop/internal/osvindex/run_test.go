@@ -3,7 +3,6 @@ package osvindex
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,153 +13,115 @@ import (
 	"sbom-impact/desktop/internal/osv"
 )
 
-func writeIndexRecord(t *testing.T, snapshot, osvDir, filename, ecosystem, pkg string, events ...string) {
+func makeMavenServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	dir := filepath.Join(snapshot, osvDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rawEvents := make([]any, 0, len(events))
-	for _, ev := range events {
-		kind, value, _ := strings.Cut(ev, ":")
-		key := map[string]string{"i": "introduced", "f": "fixed", "l": "last_affected", "m": "limit"}[kind]
-		rawEvents = append(rawEvents, map[string]any{key: value})
-	}
-	record := map[string]any{
-		"id":      filename,
-		"summary": "test " + pkg,
-		"affected": []any{
-			map[string]any{
-				"package": map[string]any{"ecosystem": ecosystem, "name": pkg},
-				"ranges":  []any{map[string]any{"type": "ECOSYSTEM", "events": rawEvents}},
-			},
-		},
-	}
-	raw, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, filename+".json"), raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestBuildDefaultsToAllWithSnapshotsAndSkipsMissing(t *testing.T) {
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "snapshot")
-	indexDir := filepath.Join(base, "index")
-	writeIndexRecord(t, snapshot, "npm", "GHSA-npm", "npm", "lodash", "i:0", "f:4.17.21")
-	writeIndexRecord(t, snapshot, "Maven", "GHSA-maven", "Maven", "org.example:demo", "i:0", "f:2.0")
-
-	var out bytes.Buffer
-	code := Run([]string{"--snapshot-dir", snapshot, "--index-dir", indexDir}, &out)
-	if code != 0 {
-		t.Fatalf("exit %d: %s", code, out.String())
-	}
-	for _, name := range []string{"npm.sqlite", "maven.sqlite"} {
-		if _, err := os.Stat(filepath.Join(indexDir, name)); err != nil {
-			t.Fatalf("missing %s: %v", name, err)
-		}
-	}
-	text := out.String()
-	if !strings.Contains(text, "[pypi] skip") || !strings.Contains(text, "index fetch") {
-		t.Fatalf("missing skip hint: %s", text)
-	}
-	if strings.Contains(text, "records") && strings.Contains(text, "[go]") && strings.Contains(text, "[go] 1") {
-		t.Fatalf("unexpected go build: %s", text)
-	}
-}
-
-func TestBuildExplicitEcosystemMissingSnapshotErrors(t *testing.T) {
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "snapshot")
-	writeIndexRecord(t, snapshot, "npm", "GHSA-npm", "npm", "lodash", "i:0")
-	var out bytes.Buffer
-	code := Run([]string{"build", "--ecosystem", "go", "--snapshot-dir", snapshot, "--index-dir", filepath.Join(base, "index")}, &out)
-	if code != 1 || !strings.Contains(out.String(), "error") {
-		t.Fatalf("exit %d output %s", code, out.String())
-	}
-	code = Run([]string{"build", "--ecosystem", "cargo", "--snapshot-dir", snapshot, "--index-dir", filepath.Join(base, "index")}, &out)
-	if code != 2 || !strings.Contains(out.String(), "unknown ecosystem") {
-		t.Fatalf("unknown exit %d output %s", code, out.String())
-	}
-}
-
-func TestUpdateFetchesThenBuilds(t *testing.T) {
+	record := `{"id":"GHSA-maven-test","summary":"Maven test","affected":[{"package":{"ecosystem":"Maven","name":"org.example:demo"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.0"}]}]}]}`
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
 	w, _ := zw.Create("GHSA-maven-test.json")
-	_, _ = w.Write([]byte(`{"id":"GHSA-maven-test","summary":"Maven test","affected":[{"package":{"ecosystem":"Maven","name":"org.example:demo"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.0"}]}]}]}`))
+	_, _ = w.Write([]byte(record))
 	_ = zw.Close()
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/Maven/modified_id.csv":
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/modified_id.csv"):
 			_, _ = w.Write([]byte("2026-01-01T00:00:00Z,GHSA-maven-test\n"))
-		case "/Maven/all.zip":
-			requests++
+		case strings.HasSuffix(r.URL.Path, "/all.zip"):
 			_, _ = w.Write(zipBuf.Bytes())
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+}
 
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "snapshot")
-	indexDir := filepath.Join(base, "index")
-	t.Setenv("OSV_INDEX_DIR", indexDir)
-	t.Setenv("OSV_SNAPSHOT_DIR", snapshot)
-	var out bytes.Buffer
-	code := Run([]string{
-		"update", "--ecosystem", "maven",
-		"--snapshot-dir", snapshot,
-		"--index-dir", indexDir,
-		"--base-url", server.URL,
-	}, &out)
-	if code != 0 {
-		t.Fatalf("exit %d: %s", code, out.String())
-	}
-	if requests != 1 {
-		t.Fatalf("requests = %d", requests)
-	}
-	if _, err := os.Stat(filepath.Join(snapshot, "Maven", "GHSA-maven-test.json")); err != nil {
-		t.Fatal(err)
-	}
-	if info := osv.IndexStatusFor("maven"); !info.Readable {
-		t.Fatalf("maven index not readable: %+v", info)
-	}
-	text := out.String()
-	if !strings.Contains(text, "downloading") || !strings.Contains(text, "records") {
-		t.Fatalf("output missing progress/build info: %s", text)
+func TestRunRequiresUpdateOrList(t *testing.T) {
+	for _, args := range [][]string{{}, {"fetch"}, {"build"}} {
+		var out bytes.Buffer
+		if code := Run(args, &out); code != 2 {
+			t.Fatalf("args %v: exit %d (%s)", args, code, out.String())
+		}
+		if !strings.Contains(out.String(), "update") || !strings.Contains(out.String(), "list") {
+			t.Fatalf("usage missing: %s", out.String())
+		}
 	}
 }
 
-func TestListShowsReadyMissingIndexAndMissingSnapshot(t *testing.T) {
-	base := t.TempDir()
-	snapshot := filepath.Join(base, "snapshot")
-	indexDir := filepath.Join(base, "index")
-	writeIndexRecord(t, snapshot, "npm", "GHSA-npm", "npm", "lodash", "i:0")
-	writeIndexRecord(t, snapshot, "CRAN", "GHSA-cran", "CRAN", "demo", "i:0")
-	if err := os.MkdirAll(indexDir, 0o755); err != nil {
+func TestUpdateWritesSingleFileDatabase(t *testing.T) {
+	server := makeMavenServer(t)
+	defer server.Close()
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	var out bytes.Buffer
+	code := Run([]string{"update", "--ecosystem", "maven", "--data-dir", dir, "--base-url", server.URL}, &out)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	path := filepath.Join(dir, "maven.sqlite")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("missing single file: %v", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("only one file should exist in data dir, got %d", len(entries))
+	}
+	info := osv.DataStatusFor("maven")
+	if !info.Readable || info.Records != 1 || info.Entries != 1 || info.Path != path {
+		t.Fatalf("status: %+v", info)
+	}
+	text := out.String()
+	if !strings.Contains(text, "downloading") || !strings.Contains(text, "full: 1 records") {
+		t.Fatalf("output missing progress/full info: %s", text)
+	}
+}
+
+func TestUpdateRejectsUnknownEcosystem(t *testing.T) {
+	var out bytes.Buffer
+	code := Run([]string{"update", "--ecosystem", "cargo", "--data-dir", t.TempDir()}, &out)
+	if code != 2 || !strings.Contains(out.String(), "unknown ecosystem") {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+}
+
+func TestListShowsReadyAndUnprepared(t *testing.T) {
+	server := makeMavenServer(t)
+	defer server.Close()
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	if _, err := osv.UpdateEcosystem("maven", osv.UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := osv.BuildIndex("npm", snapshot, filepath.Join(indexDir, "npm.sqlite"), true); err != nil {
+	// Add an old-format database that must show as 未准备 instead of being read.
+	if err := os.WriteFile(filepath.Join(dir, "npm.sqlite"), []byte("not a database"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	var out bytes.Buffer
-	code := Run([]string{"list", "--snapshot-dir", snapshot, "--index-dir", indexDir}, &out)
+	code := Run([]string{"list", "--data-dir", dir}, &out)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out.String())
 	}
 	text := out.String()
-	for _, want := range []string{"ID", "OSV 名称", "npm", "可读, 1 条", "就绪", "cran", "缺索引", "maven", "缺快照"} {
+	for _, want := range []string{"生态", "OSV 名称", "状态", "记录数", "条目数", "文件大小", "maven", "Maven", "就绪", "未准备"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("list missing %q:\n%s", want, text)
 		}
 	}
-	if !strings.Contains(text, "85") && !strings.Contains(text, "CRAN") {
-		t.Fatalf("OSV names missing: %s", text)
+	var mavenLine string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "maven") {
+			mavenLine = line
+			break
+		}
+	}
+	if !strings.Contains(mavenLine, "就绪") || !strings.Contains(mavenLine, "1") || !strings.Contains(mavenLine, "MB") {
+		t.Fatalf("maven line: %q", mavenLine)
+	}
+	var npmLine string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "npm") {
+			npmLine = line
+			break
+		}
+	}
+	if strings.Contains(npmLine, "未准备") == false || strings.Contains(npmLine, "就绪") {
+		t.Fatalf("npm line: %q", npmLine)
 	}
 }

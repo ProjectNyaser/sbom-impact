@@ -90,7 +90,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Show(func() bool { return a.indexReadyCount.Get() == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("本地 OSV 漏洞库尚未准备").Style(s.FontWeight(s.Semibold))
-				ui.Text("还没有任何可用的生态索引，扫描不会匹配到漏洞。请先到「漏洞库」下载快照并构建索引。").Style(mutedStyle)
+				ui.Text("还没有任何可用的生态漏洞库，扫描不会匹配到漏洞。请先到「漏洞库」一键更新。").Style(mutedStyle)
 				ui.PrimaryButton("前往漏洞库").OnClick(func() { a.tab.Set(3) })
 			})
 		})
@@ -125,7 +125,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
-				ui.Text("在上方填写本地项目路径并选择生态（npm / pip），添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+				ui.Text("在上方填写本地项目路径并选择生态，添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
 			})
 		}, func() {
 			ui.List(a.projects,

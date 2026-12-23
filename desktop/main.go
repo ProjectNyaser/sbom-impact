@@ -1,8 +1,8 @@
 // Command sbom-impact is the MyGO desktop app. By default it opens a window
 // drawn by MyGO's native ui package (no webview, no listening port). With
 // -webview it embeds the early Vue frontend, serves it over the mygo scheme
-// and serves /api/v1 over the api scheme. The `index` subcommand fetches OSV
-// snapshots and builds the compact SQLite index.
+// and serves /api/v1 over the api scheme. The `index` subcommand updates the
+// per-ecosystem OSV SQLite databases.
 //
 // The executable is built for the Windows GUI subsystem so the window never
 // brings a console along. The index subcommands still write to the inherited

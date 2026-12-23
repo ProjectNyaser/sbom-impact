@@ -98,18 +98,14 @@ func setupAPI(t *testing.T) *testClient {
 	t.Helper()
 	base := t.TempDir()
 	dbPath := filepath.Join(base, "test.db")
-	indexDir := filepath.Join(base, "osv-index")
-	snapshotDir := filepath.Join(base, "osv-snapshot")
-	for _, dir := range []string{indexDir, filepath.Join(snapshotDir, "npm"), filepath.Join(snapshotDir, "PyPI")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	dataDir := filepath.Join(base, "osv")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("DATABASE_URL", "sqlite:///"+filepath.ToSlash(dbPath))
-	t.Setenv("OSV_SNAPSHOT_DIR", snapshotDir)
-	t.Setenv("OSV_INDEX_DIR", indexDir)
+	t.Setenv("OSV_DATA_DIR", dataDir)
 
-	writeFixtureIndex(t, filepath.Join(indexDir, "npm.sqlite"), "npm", map[string]map[string]any{
+	writeFixtureIndex(t, filepath.Join(dataDir, "npm.sqlite"), "npm", map[string]map[string]any{
 		"lodash": {
 			"s": "Prototype pollution in lodash", "sev": "high", "u": "https://github.com/advisories/GHSA-test-lodash",
 			"r": []any{[]any{"SEMVER", []string{"i:0", "f:4.17.21"}}},
@@ -124,7 +120,7 @@ func setupAPI(t *testing.T) *testClient {
 			"r": []any{[]any{"SEMVER", []string{"i:1.0.0", "l:1.2.0"}}},
 		},
 	})
-	writeFixtureIndex(t, filepath.Join(indexDir, "pypi.sqlite"), "pypi", map[string]map[string]any{
+	writeFixtureIndex(t, filepath.Join(dataDir, "pypi.sqlite"), "pypi", map[string]map[string]any{
 		"flask": {
 			"s": "Flask issue", "sev": "critical", "u": "https://osv.dev/vulnerability/PYSEC-test-flask",
 			"r": []any{[]any{"ECOSYSTEM", []string{"i:0", "f:3.1.0"}}},
@@ -152,7 +148,9 @@ func writeFixtureIndex(t *testing.T, path, ecosystem string, entries map[string]
 	defer db.Close()
 	if _, err := db.Exec(`
 		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL, raw BLOB NOT NULL);
 		CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
+		CREATE INDEX idx_vulns_osv_id ON vulns(osv_id);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -162,17 +160,27 @@ func writeFixtureIndex(t *testing.T, path, ecosystem string, entries map[string]
 		"left-pad": "GHSA-test-last-affected",
 		"flask":    "PYSEC-test-flask",
 	}
+	recordIDs := map[string]bool{}
 	for pkg, entry := range entries {
 		payload, _ := json.Marshal(entry)
 		if _, err := db.Exec("INSERT INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", pkg, ids[pkg], string(payload)); err != nil {
 			t.Fatal(err)
 		}
+		recordIDs[ids[pkg]] = true
 	}
-	for key, value := range map[string]string{
-		"format_version": "1",
+	for id := range recordIDs {
+		if _, err := db.Exec("INSERT INTO records (id, modified, raw) VALUES (?, ?, ?)", id, "2026-01-01T00:00:00Z", []byte(`{"id":"`+id+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metaValues := map[string]string{
+		"format_version": "2",
 		"ecosystem":      ecosystem,
 		"osv_ecosystem":  map[string]string{"npm": "npm", "pypi": "PyPI"}[ecosystem],
-	} {
+		"record_count":   strconv.Itoa(len(recordIDs)),
+		"entry_count":    strconv.Itoa(len(entries)),
+	}
+	for key, value := range metaValues {
 		if _, err := db.Exec("INSERT INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
 			t.Fatal(err)
 		}
@@ -454,14 +462,13 @@ func TestRepeatedScansKeepHistoryAndReportUsesLatest(t *testing.T) {
 func TestScanWithoutOSVSnapshotWarns(t *testing.T) {
 	c := setupAPI(t)
 	base := t.TempDir()
-	t.Setenv("OSV_SNAPSHOT_DIR", filepath.Join(base, "no-snapshot"))
-	t.Setenv("OSV_INDEX_DIR", filepath.Join(base, "no-index"))
+	t.Setenv("OSV_DATA_DIR", filepath.Join(base, "no-data"))
 	_, project := c.addProject(writeNpmProject(t), "npm", "")
 	result := c.scan(project["id"].(float64))
 	if result["status"] != "success" || result["component_count"] != float64(3) || result["vuln_count"] != float64(0) || result["error"] != nil {
 		t.Fatalf("scan: %v", result)
 	}
-	if !strings.Contains(result["warning"].(string), "OSV 快照") {
+	if !strings.Contains(result["warning"].(string), "漏洞库未准备") {
 		t.Fatalf("warning: %v", result["warning"])
 	}
 	_, report := c.jsonBody(http.MethodGet, "/api/v1/reports/impact", nil, nil)

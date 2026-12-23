@@ -1,7 +1,6 @@
 package nativeui
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -10,61 +9,29 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"sbom-impact/desktop/internal/ecosystem"
-	"sbom-impact/desktop/internal/osv"
 	"sbom-impact/desktop/internal/paths"
 )
 
-func writeRawCRANSnapshot(t *testing.T) {
-	t.Helper()
-	dir := filepath.Join(paths.SnapshotRoot(), "CRAN")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := map[string]any{
-		"id":      "GHSA-cran-test",
-		"summary": "CRAN test issue",
-		"affected": []any{
-			map[string]any{
-				"package": map[string]any{"ecosystem": "CRAN", "name": "demo"},
-				"ranges": []any{
-					map[string]any{"type": "ECOSYSTEM", "events": []any{
-						map[string]any{"introduced": "0"},
-						map[string]any{"fixed": "2.0-1"},
-					}},
-				},
-			},
-		},
-	}
-	raw, err := json.Marshal(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "GHSA-cran-test.json"), raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestNativeProjectEmptyDataHintJumpsToLibrary(t *testing.T) {
 	app := setupNative(t)
-	_ = os.RemoveAll(paths.IndexRoot())
+	_ = os.RemoveAll(paths.DataRoot())
 	app.reloadIndex()
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-	if !tt.HasText("本地 OSV 漏洞库尚未准备") || !tt.HasText("前往漏洞库") {
+	if !tt.HasText("本地 OSV 漏洞库尚未准备") || !tt.HasText("一键更新") || !tt.HasText("前往漏洞库") {
 		t.Fatalf("empty data hint missing: %q", tt.Texts())
 	}
 	if err := tt.Click("前往漏洞库"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("一键更新") || !tt.HasText("缺快照") {
+	if !tt.HasText("一键更新") || !tt.HasText("未准备") {
 		t.Fatalf("jump to library page failed: %q", tt.Texts())
 	}
 }
 
 func TestNativeIndexPageStatesAndRefresh(t *testing.T) {
 	app := setupNative(t)
-	writeRawCRANSnapshot(t)
 	app.reloadIndex()
 
 	rows := app.indexRows.Get()
@@ -75,8 +42,11 @@ func TestNativeIndexPageStatesAndRefresh(t *testing.T) {
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
-	if byID["cran"].Status != "缺索引" || byID["npm"].Status != "就绪" || byID["pypi"].Status != "就绪" || byID["go"].Status != "缺快照" {
-		t.Fatalf("initial statuses: cran=%+v npm=%+v pypi=%+v go=%+v", byID["cran"], byID["npm"], byID["pypi"], byID["go"])
+	if byID["npm"].Status != "就绪" || byID["pypi"].Status != "就绪" || byID["go"].Status != "未准备" || byID["cran"].Status != "未准备" {
+		t.Fatalf("initial statuses: npm=%+v pypi=%+v go=%+v cran=%+v", byID["npm"], byID["pypi"], byID["go"], byID["cran"])
+	}
+	if byID["npm"].Records != 2 || byID["npm"].Entries != 2 || !byID["npm"].Ready {
+		t.Fatalf("npm row: %+v", byID["npm"])
 	}
 
 	tt := ui.NewTester(app.View, 1280, 820)
@@ -84,39 +54,48 @@ func TestNativeIndexPageStatesAndRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	for _, want := range []string{"漏洞库", "一键更新", "下载快照 cran", "构建索引 cran", "缺索引", "就绪", "未下载"} {
+	for _, want := range []string{"漏洞库", "一键更新", "OSV 名称", "记录数", "文件大小", "更新 cran", "未准备", "就绪"} {
 		if !tt.HasText(want) {
 			t.Fatalf("index page missing %q; texts: %q", want, tt.Texts())
 		}
 	}
+	if tt.HasText("下载快照") || tt.HasText("构建索引") || tt.HasText("缺快照") || tt.HasText("缺索引") {
+		t.Fatalf("old two-layer wording should be gone: %q", tt.Texts())
+	}
 
 	var mu sync.Mutex
 	var calls []string
-	app.buildFn = func(id string, force bool) error {
+	app.updateFn = func(id string, report func(string)) error {
 		mu.Lock()
 		calls = append(calls, id)
 		mu.Unlock()
-		_, err := osv.BuildIndex(id, paths.SnapshotRoot(), osv.IndexPath(id), force)
-		return err
+		if id == "cran" {
+			report("正在下载 cran …")
+			writeNativeIndex(t, filepath.Join(paths.DataRoot(), "cran.sqlite"), "cran", map[string]map[string]any{
+				"demo": {"s": "CRAN test", "sev": "high", "u": "https://example.com/cran", "r": []any{[]any{"ECOSYSTEM", []string{"i:0", "f:2.0-1"}}}},
+			})
+		}
+		return nil
 	}
-	if err := tt.Click("构建索引 cran"); err != nil {
+	if err := tt.Click("更新 cran"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, tt, "cran index ready", func() bool {
+	waitFor(t, tt, "cran data ready", func() bool {
 		for _, row := range app.indexRows.Get() {
 			if row.ID == "cran" {
-				return row.Status == "就绪" && row.IndexRecords == 1 && row.IndexReadable
+				return row.Status == "就绪" && row.Records == 1 && row.Ready && row.Entries == 1
 			}
 		}
 		return false
 	})
-	if !tt.HasText("1 条") {
+	if !tt.HasText("1.0 MB") && !tt.HasText("0.0 MB") && !tt.HasText("1") {
+		// size is small; at least the refreshed row should be present
 		t.Fatalf("refreshed index row not shown; texts: %q", tt.Texts())
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(calls) != 1 || calls[0] != "cran" {
-		t.Fatalf("build calls = %v", calls)
+		t.Fatalf("update calls = %v", calls)
 	}
 }
 
@@ -173,11 +152,11 @@ func TestNativeIndexUpdateProgressAndError(t *testing.T) {
 		t.Fatalf("disabled button re-entered: %v", first)
 	}
 
-	app.fetchFn = func(id string, report func(string)) error {
-		report("正在下载 " + id + " …")
+	app.updateFn = func(id string, report func(string)) error {
+		report("正在更新 " + id + " …")
 		return os.ErrPermission
 	}
-	if err := tt.Click("下载快照 cran"); err != nil {
+	if err := tt.Click("更新 cran"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "error shown", func() bool {

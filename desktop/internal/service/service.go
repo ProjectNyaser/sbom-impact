@@ -23,7 +23,7 @@ var (
 	ErrProjectNotFound = errors.New("项目不存在")
 )
 
-const MissingOSVWarning = "该生态的本地 OSV 快照/索引未准备，请运行 index fetch 下载快照并用 index 构建索引；本次未执行漏洞匹配"
+const MissingOSVWarning = "该生态的漏洞库未准备，请到「漏洞库」页一键更新或运行 index update；本次未执行漏洞匹配"
 
 type CreateInput struct {
 	Name      string
@@ -88,7 +88,7 @@ type ScanResult struct {
 }
 
 // ScanProject parses the project's lockfile, matches components against the
-// local OSV snapshot and stores a new snapshot with its hits.
+// local per-ecosystem OSV databases and stores a new snapshot with its hits.
 func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	project, err := st.GetProject(projectID)
 	if err != nil {
@@ -109,7 +109,7 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 
 	var warning *string
 	hits := []osv.Hit{}
-	if osv.SnapshotAvailable(project.Ecosystem) {
+	if osv.DataAvailable(project.Ecosystem) {
 		hits, err = osv.MatchComponents(components)
 		if err != nil {
 			return ScanResult{}, err
