@@ -1,0 +1,316 @@
+// Package nativeui is the MyGO native UI of sbom-impact: the three pages
+// (projects, impact report, snapshot history) drawn by package ui, without a
+// webview.
+package nativeui
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"sbom-impact/desktop/internal/report"
+	"sbom-impact/desktop/internal/service"
+	"sbom-impact/desktop/internal/store"
+)
+
+type App struct {
+	st *store.Store
+
+	tab *ui.Signal[int]
+
+	projects      *ui.Signal[[]store.ProjectSummary]
+	formName      *ui.Signal[string]
+	formPath      *ui.Signal[string]
+	formEcosystem *ui.Signal[string]
+	formError     *ui.Signal[string]
+	scanMessages  *ui.Signal[map[int64]string]
+	confirmDelete *ui.Signal[int64]
+
+	reportData      *ui.Signal[report.Impact]
+	reportError     *ui.Signal[string]
+	filterProject   *ui.Signal[string]
+	filterSeverity  *ui.Signal[string]
+	filterOSV       *ui.Signal[string]
+	filterComponent *ui.Signal[string]
+	expanded        *ui.Signal[string]
+
+	snapProject *ui.Signal[string]
+	snapshots   *ui.Signal[[]store.SnapshotSummary]
+	snapError   *ui.Signal[string]
+}
+
+func New(st *store.Store) *App {
+	a := &App{
+		st:              st,
+		tab:             ui.NewSignal(0),
+		projects:        ui.NewSignalFunc([]store.ProjectSummary{}, nil),
+		formName:        ui.NewSignal(""),
+		formPath:        ui.NewSignal(""),
+		formEcosystem:   ui.NewSignal("npm"),
+		formError:       ui.NewSignal(""),
+		scanMessages:    ui.NewSignalFunc(map[int64]string{}, maps.Equal),
+		confirmDelete:   ui.NewSignal(int64(0)),
+		reportData:      ui.NewSignalFunc(report.Impact{}, func(a, b report.Impact) bool { return reflect.DeepEqual(a, b) }),
+		reportError:     ui.NewSignal(""),
+		filterProject:   ui.NewSignal(""),
+		filterSeverity:  ui.NewSignal(""),
+		filterOSV:       ui.NewSignal(""),
+		filterComponent: ui.NewSignal(""),
+		expanded:        ui.NewSignal(""),
+		snapProject:     ui.NewSignal(""),
+		snapshots:       ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
+		snapError:       ui.NewSignal(""),
+	}
+	a.reloadProjects()
+	a.reloadReport(a.currentFilters())
+	a.reloadSnapshots()
+	return a
+}
+
+type filterKey struct {
+	project   string
+	severity  string
+	osv       string
+	component string
+}
+
+func filtersFromKey(k filterKey) report.Filters {
+	filters := report.Filters{}
+	if k.project != "" {
+		if id, err := strconv.ParseInt(k.project, 10, 64); err == nil {
+			filters.ProjectID = &id
+		}
+	}
+	if k.severity != "" {
+		severity := k.severity
+		filters.Severity = &severity
+	}
+	if osv := strings.TrimSpace(k.osv); osv != "" {
+		filters.OsvID = &osv
+	}
+	if component := strings.TrimSpace(k.component); component != "" {
+		filters.Component = &component
+	}
+	return filters
+}
+
+func (a *App) currentFilters() report.Filters {
+	return filtersFromKey(filterKey{
+		project:   a.filterProject.Peek(),
+		severity:  a.filterSeverity.Peek(),
+		osv:       a.filterOSV.Peek(),
+		component: a.filterComponent.Peek(),
+	})
+}
+
+func (a *App) reloadProjects() {
+	items, err := a.st.ListProjects()
+	if err != nil {
+		a.formError.Set(err.Error())
+		return
+	}
+	a.projects.Set(items)
+}
+
+func (a *App) reloadReport(filters report.Filters) {
+	impact, err := report.ImpactReport(a.st, filters)
+	if err != nil {
+		a.reportError.Set(err.Error())
+		return
+	}
+	a.reportError.Set("")
+	a.reportData.Set(impact)
+}
+
+func (a *App) reloadSnapshots() {
+	idStr := a.snapProject.Peek()
+	if idStr == "" {
+		a.snapshots.Set([]store.SnapshotSummary{})
+		a.snapError.Set("")
+		return
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil {
+		a.snapshots.Set([]store.SnapshotSummary{})
+		a.snapError.Set("项目不存在或已被删除")
+		return
+	}
+	project, err := a.st.GetProject(id)
+	if err != nil {
+		a.snapError.Set(err.Error())
+		return
+	}
+	if project == nil {
+		a.snapshots.Set([]store.SnapshotSummary{})
+		a.snapError.Set("项目不存在或已被删除")
+		return
+	}
+	items, err := a.st.ListSnapshots(id)
+	if err != nil {
+		a.snapError.Set(err.Error())
+		return
+	}
+	a.snapError.Set("")
+	a.snapshots.Set(items)
+}
+
+func (a *App) setScanMessage(id int64, message string) {
+	next := maps.Clone(a.scanMessages.Peek())
+	if next == nil {
+		next = map[int64]string{}
+	}
+	if message == "" {
+		delete(next, id)
+	} else {
+		next[id] = message
+	}
+	a.scanMessages.Set(next)
+}
+
+func (a *App) addProject() {
+	path := strings.TrimSpace(a.formPath.Peek())
+	if path == "" {
+		a.formError.Set("请填写本地项目路径")
+		return
+	}
+	_, err := service.CreateProject(a.st, service.CreateInput{
+		Name:      a.formName.Peek(),
+		Path:      path,
+		Ecosystem: a.formEcosystem.Peek(),
+	})
+	if err != nil {
+		a.formError.Set(err.Error())
+		return
+	}
+	a.formError.Set("")
+	a.formName.Set("")
+	a.formPath.Set("")
+	a.reloadProjects()
+	a.reloadReport(a.currentFilters())
+	ui.Current().Toast("已添加项目")
+}
+
+func (a *App) scanProject(id int64) {
+	result, err := service.ScanProject(a.st, id)
+	if err != nil {
+		a.setScanMessage(id, err.Error())
+		return
+	}
+	var message string
+	if result.Status == "failed" {
+		message = "扫描失败：" + deref(result.Error)
+	} else {
+		message = fmt.Sprintf("扫描完成：%d 个组件，%d 个漏洞命中", result.ComponentCount, result.VulnCount)
+		if result.Warning != nil && *result.Warning != "" {
+			message += "；" + *result.Warning
+		}
+	}
+	a.setScanMessage(id, message)
+	a.reloadProjects()
+	a.reloadReport(a.currentFilters())
+	if a.snapProject.Peek() == projectIDString(id) {
+		a.reloadSnapshots()
+	}
+}
+
+func (a *App) deleteProject(id int64) {
+	deleted, err := a.st.DeleteProject(id)
+	if err != nil {
+		a.setScanMessage(id, err.Error())
+		return
+	}
+	if !deleted {
+		a.setScanMessage(id, "项目不存在")
+		return
+	}
+	a.confirmDelete.Set(0)
+	if a.filterProject.Peek() == projectIDString(id) {
+		a.filterProject.Set("")
+	}
+	if a.snapProject.Peek() == projectIDString(id) {
+		a.snapProject.Set("")
+	}
+	a.reloadProjects()
+	a.reloadReport(a.currentFilters())
+	a.reloadSnapshots()
+	ui.Current().Toast("已删除项目")
+}
+
+func (a *App) showSnapshots(id int64) {
+	a.snapProject.Set(projectIDString(id))
+	a.reloadSnapshots()
+	a.tab.Set(2)
+}
+
+func (a *App) toggleExpanded(osvID string) {
+	if a.expanded.Peek() == osvID {
+		a.expanded.Set("")
+		return
+	}
+	a.expanded.Set(osvID)
+}
+
+func (a *App) resetFilters() {
+	a.filterProject.Set("")
+	a.filterSeverity.Set("")
+	a.filterOSV.Set("")
+	a.filterComponent.Set("")
+}
+
+// projectIDOptions returns "" (all projects) and each project ID as a string.
+func (a *App) projectIDOptions() []string {
+	projects := a.projects.Get()
+	out := make([]string, 0, len(projects)+1)
+	out = append(out, "")
+	for _, project := range projects {
+		out = append(out, projectIDString(project.ID))
+	}
+	return out
+}
+
+func (a *App) projectNameByID(idStr string) string {
+	if idStr == "" {
+		return "全部项目"
+	}
+	for _, project := range a.projects.Get() {
+		if projectIDString(project.ID) == idStr {
+			return project.Name
+		}
+	}
+	return "项目 #" + idStr
+}
+
+func (a *App) findProject(idStr string) *store.ProjectSummary {
+	if idStr == "" {
+		return nil
+	}
+	for _, project := range a.projects.Get() {
+		if projectIDString(project.ID) == idStr {
+			cp := project
+			return &cp
+		}
+	}
+	return nil
+}
+
+func (a *App) snapProjectName() string {
+	idStr := a.snapProject.Get()
+	if idStr == "" {
+		return "快照历史"
+	}
+	if project := a.findProject(idStr); project != nil {
+		return project.Name
+	}
+	return "项目 #" + idStr
+}
+
+func (a *App) snapProjectMeta() string {
+	if project := a.findProject(a.snapProject.Get()); project != nil {
+		return project.Ecosystem + " · " + project.Path
+	}
+	return ""
+}

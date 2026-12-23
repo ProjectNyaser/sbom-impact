@@ -1,0 +1,336 @@
+package nativeui
+
+import (
+	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/egoist/mygo/ui"
+
+	"sbom-impact/desktop/internal/store"
+)
+
+func writeNativeIndex(t *testing.T, path, ecosystem string, entries map[string]map[string]any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{
+		"lodash": "GHSA-test-lodash",
+		"vue":    "GHSA-test-vue",
+		"flask":  "PYSEC-test-flask",
+	}
+	for pkg, entry := range entries {
+		payload, _ := json.Marshal(entry)
+		if _, err := db.Exec("INSERT INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", pkg, ids[pkg], string(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for key, value := range map[string]string{
+		"format_version": "1",
+		"ecosystem":      ecosystem,
+	} {
+		if _, err := db.Exec("INSERT INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func setupNative(t *testing.T) *App {
+	t.Helper()
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "test.db")
+	indexDir := filepath.Join(base, "osv-index")
+	if err := os.MkdirAll(indexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", "sqlite:///"+filepath.ToSlash(dbPath))
+	t.Setenv("OSV_SNAPSHOT_DIR", filepath.Join(base, "osv-snapshot"))
+	t.Setenv("OSV_INDEX_DIR", indexDir)
+	writeNativeIndex(t, filepath.Join(indexDir, "npm.sqlite"), "npm", map[string]map[string]any{
+		"lodash": {
+			"s": "Prototype pollution in lodash", "sev": "high", "u": "https://github.com/advisories/GHSA-test-lodash",
+			"r": []any{[]any{"SEMVER", []string{"i:0", "f:4.17.21"}}},
+		},
+		"vue": {
+			"s": "XSS in vue server renderer", "sev": "moderate", "u": "https://github.com/advisories/GHSA-test-vue",
+			"r": []any{[]any{"SEMVER", []string{"i:3.0.0", "f:3.5.42"}}},
+			"v": []string{"3.5.41"},
+		},
+	})
+	writeNativeIndex(t, filepath.Join(indexDir, "pypi.sqlite"), "pypi", map[string]map[string]any{
+		"flask": {
+			"s": "Flask issue", "sev": "critical", "u": "https://osv.dev/vulnerability/PYSEC-test-flask",
+			"r": []any{[]any{"ECOSYSTEM", []string{"i:0", "f:3.1.0"}}},
+		},
+	})
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return New(st)
+}
+
+func writeNativeNpmProject(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "demo-npm")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := map[string]any{
+		"name":            "demo-npm",
+		"version":         "1.0.0",
+		"lockfileVersion": 3,
+		"packages": map[string]any{
+			"":                                  map[string]any{"name": "demo-npm", "version": "1.0.0"},
+			"node_modules/lodash":               map[string]any{"version": "4.17.20"},
+			"node_modules/vue":                  map[string]any{"version": "3.5.41"},
+			"node_modules/@vue/server-renderer": map[string]any{"version": "3.5.41"},
+		},
+	}
+	raw, _ := json.Marshal(lock)
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func writeNativePypiProject(t *testing.T, content string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "demo-pypi")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "requirements.txt"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
+	app := setupNative(t)
+	npmDir := writeNativeNpmProject(t)
+	tt := ui.NewTester(app.View, 1280, 820)
+
+	if !tt.HasText("还没有接入任何项目") {
+		t.Fatalf("initial texts: %q", tt.Texts())
+	}
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(npmDir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("demo-npm") || !tt.HasText("尚未扫描") {
+		t.Fatalf("after add: %q", tt.Texts())
+	}
+	if err := tt.Click("扫描"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("扫描完成：3 个组件，2 个漏洞命中") {
+		t.Fatalf("after scan: %q", tt.Texts())
+	}
+
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("GHSA-test-lodash") || !tt.HasText("GHSA-test-vue") {
+		t.Fatalf("report: %q", tt.Texts())
+	}
+	if !tt.HasText("高危") || !tt.HasText("中危") {
+		t.Fatalf("severity labels: %q", tt.Texts())
+	}
+
+	// Filter by component name.
+	if err := tt.Focus("组件名"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("vue")
+	tt.Frame()
+	if tt.HasText("GHSA-test-lodash") || !tt.HasText("GHSA-test-vue") {
+		t.Fatalf("component filter: %q", tt.Texts())
+	}
+
+	// Expand the remaining item's detail.
+	if err := tt.Click("详情"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("漏洞详情（全部项目最新快照）") {
+		t.Fatalf("detail: %q", tt.Texts())
+	}
+	if !tt.HasText("XSS in vue server renderer") {
+		t.Fatalf("detail summary: %q", tt.Texts())
+	}
+
+	// Reset filters brings the lodash hit back.
+	if err := tt.Click("重置筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("GHSA-test-lodash") {
+		t.Fatalf("after reset: %q", tt.Texts())
+	}
+
+	// Snapshot history from the project card.
+	if err := tt.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("查看快照"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("扫描时间") || !tt.HasText("成功") {
+		t.Fatalf("snapshots: %q", tt.Texts())
+	}
+
+	// Delete with confirmation.
+	if err := tt.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("删除"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("确认删除"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("还没有接入任何项目") {
+		t.Fatalf("after delete: %q", tt.Texts())
+	}
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("untracked reads: %v", untracked)
+	}
+}
+
+func TestNativeSelectEcosystemAndFailedScan(t *testing.T) {
+	app := setupNative(t)
+	pypiDir := writeNativePypiProject(t, "flask>=3.0\n")
+	tt := ui.NewTester(app.View, 1280, 820)
+
+	// Choose pypi in the ecosystem select (shown as "pip").
+	if err := tt.Click("npm"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("pip"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(pypiDir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("扫描"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("扫描失败：requirements.txt 中没有 name==version 精确固定的依赖") {
+		t.Fatalf("failed scan: %q", tt.Texts())
+	}
+}
+
+func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
+	app := setupNative(t)
+	npmDir := writeNativeNpmProject(t)
+	pypiDir := writeNativePypiProject(t, "flask==3.0.3\n")
+	tt := ui.NewTester(app.View, 1280, 820)
+
+	// Add both projects.
+	for i, item := range []struct{ path, ecosystem string }{{npmDir, "npm"}, {pypiDir, "pypi"}} {
+		if i == 1 {
+			if err := tt.Click("npm"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click("pip"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+		}
+		if err := tt.Focus("本地路径"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type(item.path)
+		if err := tt.Click("添加项目"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	// Scan both: each button is labeled with its project name.
+	if err := tt.Click("扫描 demo-npm"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("扫描 demo-pypi"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("PYSEC-test-flask") || !tt.HasText("GHSA-test-lodash") {
+		t.Fatalf("report: %q", tt.Texts())
+	}
+
+	// Severity filter: high only.
+	if err := tt.Click("全部级别"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("高危（high）"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("PYSEC-test-flask") || tt.HasText("GHSA-test-vue") || !tt.HasText("GHSA-test-lodash") {
+		t.Fatalf("severity filter: %q", tt.Texts())
+	}
+
+	// Reset, then filter by project.
+	if err := tt.Click("重置筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("全部项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("demo-pypi"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("PYSEC-test-flask") || tt.HasText("GHSA-test-lodash") {
+		t.Fatalf("project filter: %q", tt.Texts())
+	}
+	if !tt.HasText("demo-pypi · flask 3.0.3") {
+		t.Fatalf("affected row: %q", tt.Texts())
+	}
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("untracked reads: %v", untracked)
+	}
+}
