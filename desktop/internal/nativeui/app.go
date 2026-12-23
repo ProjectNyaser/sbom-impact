@@ -179,8 +179,17 @@ func (a *App) reloadSnapshots() {
 	a.snapMissing.Set(false)
 	idStr := a.snapProject.Peek()
 	if idStr == "" {
-		a.snapshots.Set([]store.SnapshotSummary{})
+		items, err := a.st.ListAllSnapshots()
+		if err != nil {
+			message := err.Error()
+			if message == "" {
+				message = "加载快照失败"
+			}
+			a.snapError.Set(message)
+			return
+		}
 		a.snapError.Set("")
+		a.snapshots.Set(items)
 		return
 	}
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -408,7 +417,7 @@ func (a *App) findProject(idStr string) *store.ProjectSummary {
 func (a *App) snapProjectName() string {
 	idStr := a.snapProject.Get()
 	if idStr == "" {
-		return "快照历史"
+		return "全部项目"
 	}
 	if project := a.findProject(idStr); project != nil {
 		return project.Name

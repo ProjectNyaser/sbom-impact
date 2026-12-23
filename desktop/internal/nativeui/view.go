@@ -387,15 +387,13 @@ func (a *App) snapshotsPane() {
 			field("项目", func() {
 				ui.SelectNamed(a.snapProject, a.projectIDOptions, a.projectNameByID).Label("快照项目")
 			})
-			ui.Show(func() bool { return a.snapProject.Get() != "" }, func() {
-				ui.Button("刷新").OnClick(a.reloadSnapshots)
-			})
+			ui.Button("刷新").OnClick(a.reloadSnapshots)
 		})
 
-		ui.Show(func() bool { return a.snapProject.Get() == "" }, func() {
+		ui.Show(func() bool { return a.snapProject.Get() != "" && a.snapMissing.Get() }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
-				ui.Text("选择项目查看快照历史").Style(s.FontWeight(s.Semibold))
-				ui.Text("在项目列表点击「查看快照」，或在上方选择项目。").Style(mutedStyle)
+				ui.Text("项目不存在或已被删除").Style(s.FontWeight(s.Semibold))
+				ui.Text("请返回项目列表重新选择。").Style(mutedStyle)
 			})
 		}, func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -404,42 +402,45 @@ func (a *App) snapshotsPane() {
 					ui.Badge(func() string { return a.snapProjectEcosystem() })
 				})
 			})
-			ui.Text(func() string { return shortenMiddle(a.snapProjectPath(), 110) }).
-				Style(pathText, s.SingleLine(true)).
-				Tooltip(func() string { return a.snapProjectPath() })
-			ui.Show(func() bool { return a.snapMissing.Get() }, func() {
+			ui.Show(func() bool { return a.snapProjectPath() != "" }, func() {
+				ui.Text(func() string { return shortenMiddle(a.snapProjectPath(), 110) }).
+					Style(pathText, s.SingleLine(true)).
+					Tooltip(func() string { return a.snapProjectPath() })
+			})
+			ui.Show(func() bool { return a.snapError.Get() != "" }, func() {
+				ui.Text(a.snapError).Style(s.TextColor(s.Palette.Danger))
+			})
+			ui.Show(func() bool { return len(a.snapshots.Get()) == 0 && a.snapError.Get() == "" }, func() {
 				ui.Column().Style(cardStyle).Children(func() {
-					ui.Text("项目不存在或已被删除").Style(s.FontWeight(s.Semibold))
-					ui.Text("请返回项目列表重新选择。").Style(mutedStyle)
+					ui.Text(func() string {
+						if a.snapProject.Get() == "" {
+							return "还没有任何扫描记录"
+						}
+						return "该项目还没有扫描记录"
+					}).Style(s.FontWeight(s.Semibold))
+					ui.Text("返回项目列表点击「扫描」即可生成第一条快照。").Style(mutedStyle)
 				})
 			}, func() {
-				ui.Show(func() bool { return a.snapError.Get() != "" }, func() {
-					ui.Text(a.snapError).Style(s.TextColor(s.Palette.Danger))
-				})
-				ui.Show(func() bool { return len(a.snapshots.Get()) == 0 && a.snapError.Get() == "" }, func() {
-					ui.Column().Style(cardStyle).Children(func() {
-						ui.Text("该项目还没有扫描记录").Style(s.FontWeight(s.Semibold))
-						ui.Text("返回项目列表点击「扫描」即可生成第一条快照。").Style(mutedStyle)
-					})
-				}, func() {
-					ui.Show(func() bool { return len(a.snapshots.Get()) > 0 }, func() {
-						ui.Column().Style(listCard).Children(func() {
-							ui.Row().Style(tableHeadRow).Children(func() {
-								ui.Text("扫描时间").Style(s.Width(150), s.FontWeight(s.Semibold), s.FontSize(12))
-								ui.Text("状态").Style(s.Width(80), s.FontWeight(s.Semibold), s.FontSize(12))
-								ui.Text("组件数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
-								ui.Text("漏洞数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
-								ui.Text("失败原因").Style(s.Grow(1), s.FontWeight(s.Semibold), s.FontSize(12))
+				ui.Show(func() bool { return len(a.snapshots.Get()) > 0 }, func() {
+					ui.Column().Style(listCard).Children(func() {
+						ui.Row().Style(tableHeadRow).Children(func() {
+							ui.Text("扫描时间").Style(s.Width(150), s.FontWeight(s.Semibold), s.FontSize(12))
+							ui.Show(func() bool { return a.snapProject.Get() == "" }, func() {
+								ui.Text("项目").Style(s.Width(160), s.FontWeight(s.Semibold), s.FontSize(12))
 							})
-							ui.List(a.snapshots,
-								func(sn store.SnapshotSummary) int64 { return sn.ID },
-								func(sn store.SnapshotSummary, _ ui.ListRow) { a.snapshotRow(sn) },
-							).
-								Style(s.Grow(1), s.MinHeight(0)).
-								RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
-								EstimatedRowHeight(30).
-								Label("快照列表")
+							ui.Text("状态").Style(s.Width(80), s.FontWeight(s.Semibold), s.FontSize(12))
+							ui.Text("组件数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
+							ui.Text("漏洞数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
+							ui.Text("失败原因").Style(s.Grow(1), s.FontWeight(s.Semibold), s.FontSize(12))
 						})
+						ui.List(a.snapshots,
+							func(sn store.SnapshotSummary) int64 { return sn.ID },
+							func(sn store.SnapshotSummary, _ ui.ListRow) { a.snapshotRow(sn) },
+						).
+							Style(s.Grow(1), s.MinHeight(0)).
+							RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
+							EstimatedRowHeight(30).
+							Label("快照列表")
 					})
 				})
 			})
@@ -458,6 +459,10 @@ func projectPathBox(path string) {
 func (a *App) snapshotRow(sn store.SnapshotSummary) {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.Text(formatTime(sn.ScannedAt)).Style(s.Width(150), s.FontSize(12))
+		ui.Show(func() bool { return a.snapProject.Get() == "" }, func() {
+			ui.Text(a.projectNameByID(projectIDString(sn.ProjectID))).
+				Style(s.Width(160), s.FontSize(12), s.SingleLine(true))
+		})
 		ui.Text(statusLabel(&sn.Status)).Style(s.Width(80), s.FontSize(12), s.TextColor(statusColor(&sn.Status)))
 		ui.Text(strconv.Itoa(sn.ComponentCount)).Style(s.Width(70), s.FontSize(12))
 		ui.Text(strconv.Itoa(sn.VulnCount)).Style(s.Width(70), s.FontSize(12),

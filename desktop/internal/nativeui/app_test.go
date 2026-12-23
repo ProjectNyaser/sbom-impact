@@ -610,6 +610,54 @@ func TestNativeSnapshotMissingProject(t *testing.T) {
 	}
 }
 
+func TestNativeSnapshotsAllProjects(t *testing.T) {
+	app := setupNative(t)
+	npmDir := writeNativeNpmProject(t)
+	pypiDir := writeNativePypiProject(t, "flask==2.0.0\n")
+	npmProject, err := service.CreateProject(app.st, service.CreateInput{Path: npmDir, Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pypiProject, err := service.CreateProject(app.st, service.CreateInput{Path: pypiDir, Ecosystem: "pypi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanProject(app.st, npmProject.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanProject(app.st, pypiProject.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.reloadProjects()
+	app.reloadSnapshots()
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Click("快照历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := len(app.snapshots.Peek()); got != 2 {
+		t.Fatalf("all projects snapshots = %d, want 2", got)
+	}
+	if !tt.HasText("全部项目") || !tt.HasText(npmProject.Name) || !tt.HasText(pypiProject.Name) {
+		t.Fatalf("all projects view: %q", tt.Texts())
+	}
+	if tt.HasText("选择项目查看快照历史") {
+		t.Fatalf("placeholder should be gone: %q", tt.Texts())
+	}
+
+	// Filtering down to one project still lists just that project's snapshots.
+	app.snapProject.Set(projectIDString(pypiProject.ID))
+	app.reloadSnapshots()
+	tt.Frame()
+	if got := len(app.snapshots.Peek()); got != 1 {
+		t.Fatalf("single project snapshots = %d, want 1", got)
+	}
+	if got := app.snapshots.Peek()[0].ProjectID; got != pypiProject.ID {
+		t.Fatalf("single project snapshot belongs to %d, want %d", got, pypiProject.ID)
+	}
+}
+
 func TestShortenMiddle(t *testing.T) {
 	short := `E:\a\b`
 	if got := shortenMiddle(short, 96); got != short {

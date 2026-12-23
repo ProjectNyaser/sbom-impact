@@ -315,10 +315,22 @@ func (s *Store) CreateSnapshot(projectID int64, status string, componentsJSON []
 }
 
 func (s *Store) ListSnapshots(projectID int64) ([]SnapshotSummary, error) {
-	rows, err := s.db.Query(`
+	return s.listSnapshots(`
 		SELECT s.id, s.project_id, s.scanned_at, s.status, s.component_count, s.error,
 		       (SELECT COUNT(*) FROM vulnerability_hits h WHERE h.snapshot_id = s.id) AS vuln_count
 		FROM snapshots s WHERE s.project_id = ? ORDER BY s.id DESC`, projectID)
+}
+
+// ListAllSnapshots returns every project's snapshots, newest first.
+func (s *Store) ListAllSnapshots() ([]SnapshotSummary, error) {
+	return s.listSnapshots(`
+		SELECT s.id, s.project_id, s.scanned_at, s.status, s.component_count, s.error,
+		       (SELECT COUNT(*) FROM vulnerability_hits h WHERE h.snapshot_id = s.id) AS vuln_count
+		FROM snapshots s ORDER BY s.id DESC`)
+}
+
+func (s *Store) listSnapshots(query string, args ...any) ([]SnapshotSummary, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
