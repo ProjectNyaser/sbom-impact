@@ -20,7 +20,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 - `main.go` 窗口入口（默认 `ui.View(app.View)` 原生 UI；`--webview` 用 `mygo.SetFrontend` + `protocol.HandleFunc("api", ...)`；`index` 子命令）
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL
-- `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
+- `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；默认暖纸主题，页头切换青夜（token 复用 Hana 两套主题）；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
 - `internal/service/` 项目添加/扫描/删除，原生 UI 与 API 共用
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
 - `internal/osv/` 匹配、严重级别、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
