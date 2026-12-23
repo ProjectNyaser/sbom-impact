@@ -31,14 +31,14 @@ var (
 	headerStyle  = s.Of(s.Width(s.Fill), s.Padding(16, 20, 8, 20), s.Gap(2))
 	tabsStyle    = s.Of(s.Width(s.Fill), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
 	paneStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(14))
-	cardStyle    = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10))
+	cardStyle    = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
 	listCard     = s.Of(cardStyle, s.Grow(1), s.MinHeight(0))
-	statCard     = s.Of(s.Padding(12, 14), s.Gap(2), s.MinWidth(150), s.Grow(1), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10))
+	statCard     = s.Of(s.Padding(12, 14), s.Gap(2), s.MinWidth(150), s.Grow(1), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
 	mutedStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	fieldStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	detailStyle  = s.Of(s.Width(s.Fill), s.Padding(12), s.Gap(6), s.Background(s.Palette.Background), s.Radius(8))
+	detailStyle  = s.Of(s.Width(s.Fill), s.Padding(12), s.Gap(6), s.Background(s.Palette.Background), s.Radius(themeRadius))
 	tableHeadRow = s.Of(s.Width(s.Fill), s.Gap(8), s.Padding(0, 0, 6, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
-	pathBoxStyle = s.Of(s.Width(s.Fill), s.Padding(5, 8), s.Radius(6), s.Background(s.Palette.Background))
+	pathBoxStyle = s.Of(s.Width(s.Fill), s.Padding(5, 8), s.Radius(themeRadius), s.Background(s.Palette.Background))
 	pathText     = s.Of(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 )
 
@@ -57,19 +57,32 @@ func (a *App) View() {
 		a.cancelScans()
 	})
 	ui.Column().Style(pageStyle).Children(func() {
-		ui.Column().Style(headerStyle).Children(func() {
-			ui.Text("sbom-impact").Style(s.FontSize(18), s.FontWeight(s.Bold))
-			ui.Text("基于 SBOM 的多项目依赖漏洞影响面分析").Style(mutedStyle)
+		ui.Themed(a.currentTheme).Style(pageStyle).Children(func() {
+			ui.Column().Style(headerStyle).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("sbom-impact").Style(s.FontSize(18), s.FontWeight(s.Bold))
+						ui.Text("基于 SBOM 的多项目依赖漏洞影响面分析").Style(mutedStyle)
+					})
+					ui.Spacer()
+					ui.Button(func() string {
+						if a.darkTheme.Get() {
+							return "暖纸"
+						}
+						return "青夜"
+					}).Label("切换主题").OnClick(func() { a.darkTheme.Set(!a.darkTheme.Get()) })
+				})
+			})
+			ui.Row().Style(tabsStyle).Children(func() {
+				ui.Tabs(a.tab, "项目", "影响面报告", "快照历史", "漏洞库")
+			})
+			ui.TabPanels(a.tab,
+				func() { a.projectsPane(c) },
+				func() { a.reportPane(c) },
+				func() { a.snapshotsPane() },
+				func() { a.indexPane(c) },
+			)
 		})
-		ui.Row().Style(tabsStyle).Children(func() {
-			ui.Tabs(a.tab, "项目", "影响面报告", "快照历史", "漏洞库")
-		})
-		ui.TabPanels(a.tab,
-			func() { a.projectsPane(c) },
-			func() { a.reportPane(c) },
-			func() { a.snapshotsPane() },
-			func() { a.indexPane(c) },
-		)
 	})
 }
 

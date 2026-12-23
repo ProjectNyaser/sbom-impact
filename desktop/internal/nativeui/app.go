@@ -27,6 +27,8 @@ type App struct {
 
 	tab *ui.Signal[int]
 
+	darkTheme *ui.Signal[bool]
+
 	projects      *ui.Signal[[]store.ProjectSummary]
 	projectsError *ui.Signal[string]
 	formName      *ui.Signal[string]
@@ -65,6 +67,7 @@ func New(st *store.Store) *App {
 		st:              st,
 		scanJobs:        map[int64]uint64{},
 		tab:             ui.NewSignal(0),
+		darkTheme:       ui.NewSignal(false),
 		projects:        ui.NewSignalFunc([]store.ProjectSummary{}, nil),
 		projectsError:   ui.NewSignal(""),
 		formName:        ui.NewSignal(""),
