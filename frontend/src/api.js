@@ -1,4 +1,14 @@
-const BASE = '/api/v1'
+// 桌面版（MyGO 自定义协议）页面来自 mygo 方案，API 挂在 api 方案上：
+// Windows 的页面来源是 http://mygo.localhost，API 是 http://api.localhost；
+// macOS / Linux 的页面来源是 mygo://localhost，API 是 api://localhost。
+// 开发服务器（pnpm dev）走 Vite 代理，保持相对路径。
+function apiOrigin() {
+  const isDesktopPage = location.protocol === 'mygo:' || location.hostname === 'mygo.localhost'
+  if (!isDesktopPage) return ''
+  return location.protocol === 'http:' ? 'http://api.localhost' : 'api://localhost'
+}
+
+const BASE = `${apiOrigin()}/api/v1`
 
 function formatDetail(detail) {
   if (typeof detail === 'string') return detail
