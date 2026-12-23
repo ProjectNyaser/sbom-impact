@@ -21,9 +21,14 @@ type App struct {
 	st     *store.Store
 	scanFn func(id int64) (service.ScanResult, error)
 
+	closed   bool
+	scanGen  uint64
+	scanJobs map[int64]uint64
+
 	tab *ui.Signal[int]
 
 	projects      *ui.Signal[[]store.ProjectSummary]
+	projectsError *ui.Signal[string]
 	formName      *ui.Signal[string]
 	formPath      *ui.Signal[string]
 	formEcosystem *ui.Signal[string]
@@ -32,6 +37,7 @@ type App struct {
 	scanning      *ui.Signal[map[int64]bool]
 	confirmDelete *ui.Signal[int64]
 
+	reportSeq       uint64
 	reportData      *ui.Signal[report.Impact]
 	reportError     *ui.Signal[string]
 	filterProject   *ui.Signal[string]
@@ -43,13 +49,16 @@ type App struct {
 	snapProject *ui.Signal[string]
 	snapshots   *ui.Signal[[]store.SnapshotSummary]
 	snapError   *ui.Signal[string]
+	snapMissing *ui.Signal[bool]
 }
 
 func New(st *store.Store) *App {
 	a := &App{
 		st:              st,
+		scanJobs:        map[int64]uint64{},
 		tab:             ui.NewSignal(0),
 		projects:        ui.NewSignalFunc([]store.ProjectSummary{}, nil),
+		projectsError:   ui.NewSignal(""),
 		formName:        ui.NewSignal(""),
 		formPath:        ui.NewSignal(""),
 		formEcosystem:   ui.NewSignal("npm"),
@@ -67,6 +76,7 @@ func New(st *store.Store) *App {
 		snapProject:     ui.NewSignal(""),
 		snapshots:       ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
 		snapError:       ui.NewSignal(""),
+		snapMissing:     ui.NewSignal(false),
 	}
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
@@ -116,16 +126,32 @@ func (a *App) currentFilters() report.Filters {
 func (a *App) reloadProjects() {
 	items, err := a.st.ListProjects()
 	if err != nil {
-		a.formError.Set(err.Error())
+		message := err.Error()
+		if message == "" {
+			message = "加载项目列表失败"
+		}
+		a.projectsError.Set(message)
 		return
 	}
+	a.projectsError.Set("")
 	a.projects.Set(items)
 }
 
+// reloadReport applies only the newest request, so an older result never
+// overwrites a newer filter's result.
 func (a *App) reloadReport(filters report.Filters) {
+	a.reportSeq++
+	seq := a.reportSeq
 	impact, err := report.ImpactReport(a.st, filters)
+	if seq != a.reportSeq {
+		return
+	}
 	if err != nil {
-		a.reportError.Set(err.Error())
+		message := err.Error()
+		if message == "" {
+			message = "加载影响面报告失败"
+		}
+		a.reportError.Set(message)
 		return
 	}
 	a.reportError.Set("")
@@ -133,6 +159,7 @@ func (a *App) reloadReport(filters report.Filters) {
 }
 
 func (a *App) reloadSnapshots() {
+	a.snapMissing.Set(false)
 	idStr := a.snapProject.Peek()
 	if idStr == "" {
 		a.snapshots.Set([]store.SnapshotSummary{})
@@ -142,22 +169,32 @@ func (a *App) reloadSnapshots() {
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
 		a.snapshots.Set([]store.SnapshotSummary{})
-		a.snapError.Set("项目不存在或已被删除")
+		a.snapError.Set("")
+		a.snapMissing.Set(true)
 		return
 	}
 	project, err := a.st.GetProject(id)
 	if err != nil {
-		a.snapError.Set(err.Error())
+		message := err.Error()
+		if message == "" {
+			message = "加载快照失败"
+		}
+		a.snapError.Set(message)
 		return
 	}
 	if project == nil {
 		a.snapshots.Set([]store.SnapshotSummary{})
-		a.snapError.Set("项目不存在或已被删除")
+		a.snapError.Set("")
+		a.snapMissing.Set(true)
 		return
 	}
 	items, err := a.st.ListSnapshots(id)
 	if err != nil {
-		a.snapError.Set(err.Error())
+		message := err.Error()
+		if message == "" {
+			message = "加载快照失败"
+		}
+		a.snapError.Set(message)
 		return
 	}
 	a.snapError.Set("")
@@ -227,14 +264,23 @@ func scanMessage(result service.ScanResult) string {
 // startScan runs the scan off the main thread and posts its result back to the
 // window, so the UI keeps drawing while lockfiles are parsed and matched.
 func (a *App) startScan(id int64, c *ui.Context) {
-	if a.scanning.Peek()[id] {
+	if a.closed || a.scanning.Peek()[id] {
 		return
 	}
+	a.scanGen++
+	gen := a.scanGen
+	a.scanJobs[id] = gen
 	a.setScanning(id, true)
 	a.setScanMessage(id, "")
 	go func() {
 		result, err := a.scanFn(id)
 		c.Post(func() {
+			// The window closed or the projects page went away: leave state
+			// alone, the next visit reloads it from the database.
+			if a.closed || a.scanJobs[id] != gen {
+				return
+			}
+			delete(a.scanJobs, id)
 			a.setScanning(id, false)
 			if err != nil {
 				a.setScanMessage(id, err.Error())
@@ -248,6 +294,18 @@ func (a *App) startScan(id int64, c *ui.Context) {
 			}
 		})
 	}()
+}
+
+// cancelScans drops the callbacks of scans in flight when the projects page
+// goes away or the window closes. The scans themselves finish writing to the
+// database; the next visit reloads the result from it.
+func (a *App) cancelScans() {
+	if len(a.scanJobs) == 0 && len(a.scanning.Peek()) == 0 {
+		return
+	}
+	clear(a.scanJobs)
+	a.scanning.Set(map[int64]bool{})
+	a.scanMessages.Set(map[int64]string{})
 }
 
 func (a *App) deleteProject(id int64) {

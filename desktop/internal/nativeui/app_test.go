@@ -201,7 +201,7 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 	if !tt.HasText("漏洞详情（全部项目最新快照）") {
 		t.Fatalf("detail: %q", tt.Texts())
 	}
-	if !tt.HasText("XSS in vue server renderer") {
+	if !tt.HasText("XSS in vue server renderer") || !tt.HasText("受影响项目（1）") {
 		t.Fatalf("detail summary: %q", tt.Texts())
 	}
 
@@ -478,6 +478,135 @@ func TestNativeReportListVirtualizes(t *testing.T) {
 	}
 	if !tt.HasText("1500") {
 		t.Fatalf("summary count missing: %q", tt.Texts())
+	}
+}
+
+func TestNativeProjectsListVirtualizes(t *testing.T) {
+	app := setupNative(t)
+	const total = 400
+	for i := 0; i < total; i++ {
+		name := fmt.Sprintf("proj-%04d", i)
+		if _, err := app.st.CreateProject(name, `C:\virtual\`+name, "npm"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.reloadProjects()
+	tt := ui.NewTester(app.View, 1280, 820)
+	tt.Frame()
+	if !tt.HasText("proj-0000") {
+		t.Fatalf("first project missing: %q", tt.Texts()[:20])
+	}
+	if tt.HasText(fmt.Sprintf("proj-%04d", total-1)) {
+		t.Fatalf("last project built while offscreen; list is not virtualized")
+	}
+}
+
+func TestNativeScanCancelledOnTabSwitch(t *testing.T) {
+	app := setupNative(t)
+	npmDir := writeNativeNpmProject(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	app.scanFn = func(id int64) (service.ScanResult, error) {
+		close(started)
+		<-release
+		defer close(finished)
+		return service.ScanResult{Status: "success", ComponentCount: 9, VulnCount: 9}, nil
+	}
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(npmDir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("扫描 demo-npm"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scan did not start")
+	}
+	tt.Frame()
+	if !tt.HasText("扫描中…") {
+		t.Fatalf("loading label missing: %q", tt.Texts())
+	}
+	// Switching tabs disposes the projects page and cancels its pending callback.
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	close(release)
+	<-finished
+	time.Sleep(20 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("扫描中…") || tt.HasText("扫描完成：9 个组件，9 个漏洞命中") {
+		t.Fatalf("cancelled scan changed state: %q", tt.Texts())
+	}
+	if !tt.HasText("尚未扫描") {
+		t.Fatalf("project should stay unscanned: %q", tt.Texts())
+	}
+}
+
+func TestNativeScanAfterCloseDoesNotPanicOrMutate(t *testing.T) {
+	app := setupNative(t)
+	npmDir := writeNativeNpmProject(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	app.scanFn = func(id int64) (service.ScanResult, error) {
+		close(started)
+		<-release
+		defer close(finished)
+		return service.ScanResult{Status: "success", ComponentCount: 9, VulnCount: 9}, nil
+	}
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(npmDir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("扫描 demo-npm"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scan did not start")
+	}
+	tt.Close()
+	close(release)
+	<-finished
+	time.Sleep(20 * time.Millisecond)
+	if !app.closed {
+		t.Fatal("window close did not mark the app closed")
+	}
+	if len(app.scanning.Peek()) != 0 || len(app.scanMessages.Peek()) != 0 {
+		t.Fatalf("state changed after close: scanning=%v messages=%v", app.scanning.Peek(), app.scanMessages.Peek())
+	}
+}
+
+func TestNativeSnapshotMissingProject(t *testing.T) {
+	app := setupNative(t)
+	app.snapProject.Set("999")
+	app.reloadSnapshots()
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Click("快照历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("项目不存在或已被删除") || !tt.HasText("请返回项目列表重新选择。") {
+		t.Fatalf("missing project state: %q", tt.Texts())
 	}
 }
 

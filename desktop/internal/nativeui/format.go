@@ -99,6 +99,13 @@ func fixedText(v *string) string {
 	return "修复版本 " + *v
 }
 
+func fixedVersionValue(v *string) string {
+	if v == nil || *v == "" {
+		return "暂无修复版本"
+	}
+	return *v
+}
+
 func summaryText(v *string) string {
 	if v == nil || *v == "" {
 		return "（无摘要）"

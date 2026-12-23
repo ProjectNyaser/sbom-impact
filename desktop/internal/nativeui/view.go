@@ -19,7 +19,6 @@ var (
 	headerStyle  = s.Of(s.Width(s.Fill), s.Padding(16, 20, 8, 20), s.Gap(2))
 	tabsStyle    = s.Of(s.Width(s.Fill), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
 	paneStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(14))
-	scrollPane   = s.Of(s.Width(s.Fill), s.Padding(20), s.Gap(14))
 	cardStyle    = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10))
 	listCard     = s.Of(cardStyle, s.Grow(1), s.MinHeight(0))
 	statCard     = s.Of(s.Padding(12, 14), s.Gap(2), s.MinWidth(150), s.Grow(1), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(10))
@@ -41,6 +40,10 @@ func field(label string, build func()) {
 // View is the window's view: header, tabs and the chosen page.
 func (a *App) View() {
 	c := ui.Current()
+	ui.OnCleanup(func() {
+		a.closed = true
+		a.cancelScans()
+	})
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Column().Style(headerStyle).Children(func() {
 			ui.Text("sbom-impact").Style(s.FontSize(18), s.FontWeight(s.Bold))
@@ -60,48 +63,63 @@ func (a *App) View() {
 // ---------- projects ----------
 
 func (a *App) projectsPane(c *ui.Context) {
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(scrollPane).Children(func() {
-			ui.Column().Style(cardStyle).Children(func() {
-				ui.Text("添加项目").Style(s.FontWeight(s.Semibold))
-				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.End)).Children(func() {
-					field("项目名称（可选）", func() {
-						ui.TextInput(a.formName).Placeholder("留空则取目录名").Label("项目名称").Style(s.Width(180))
-					})
-					field("本地路径", func() {
-						ui.TextInput(a.formPath).
-							Placeholder(`例如 E:\Projects\my-app`).
-							OnSubmit(a.addProject).
-							Label("本地路径").
-							Style(s.Width(340))
-					})
-					field("生态", func() {
-						ui.SelectNamed(a.formEcosystem, []string{"npm", "pypi"}, func(v string) string {
-							if v == "pypi" {
-								return "pip"
-							}
-							return v
-						}).Label("生态")
-					})
-					ui.PrimaryButton("添加项目").OnClick(a.addProject)
-				})
-				ui.Show(func() bool { return a.formError.Get() != "" }, func() {
-					ui.Text(a.formError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
-				})
-			})
+	ui.Column().Style(paneStyle).Children(func() {
+		ui.OnCleanup(a.cancelScans)
+		// Reload on entering the page so scans that finished after a tab switch
+		// show their result.
+		ui.Watch(func() int { return 0 }, func(_, _ int) { a.reloadProjects() })
 
-			ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
-				ui.Column().Style(cardStyle).Children(func() {
-					ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
-					ui.Text("在上方填写本地项目路径并选择生态（npm / pip），添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+		ui.Column().Style(s.Gap(2)).Children(func() {
+			ui.Text("项目").Style(s.FontSize(16), s.FontWeight(s.Semibold))
+			ui.Text("接入本地项目，扫描依赖生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+		})
+
+		ui.Column().Style(cardStyle).Children(func() {
+			ui.Text("添加项目").Style(s.FontWeight(s.Semibold))
+			ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.End)).Children(func() {
+				field("项目名称（可选）", func() {
+					ui.TextInput(a.formName).Placeholder("留空则取目录名").Label("项目名称").Style(s.Width(180))
 				})
-			}, func() {
-				ui.Column().Style(s.Gap(12)).Children(func() {
-					ui.For(a.projects, func(p store.ProjectSummary) int64 { return p.ID }, func(p store.ProjectSummary) {
-						a.projectCard(p, c)
-					})
+				field("本地路径", func() {
+					ui.TextInput(a.formPath).
+						Placeholder(`例如 E:\Projects\my-app`).
+						OnSubmit(a.addProject).
+						Label("本地路径").
+						Style(s.Width(340))
 				})
+				field("生态", func() {
+					ui.SelectNamed(a.formEcosystem, []string{"npm", "pypi"}, func(v string) string {
+						if v == "pypi" {
+							return "pip"
+						}
+						return v
+					}).Label("生态")
+				})
+				ui.PrimaryButton("添加项目").OnClick(a.addProject)
 			})
+			ui.Show(func() bool { return a.formError.Get() != "" }, func() {
+				ui.Text(a.formError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			})
+		})
+
+		ui.Show(func() bool { return a.projectsError.Get() != "" }, func() {
+			ui.Text(a.projectsError).Style(s.TextColor(s.Palette.Danger))
+		})
+
+		ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
+			ui.Column().Style(cardStyle).Children(func() {
+				ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
+				ui.Text("在上方填写本地项目路径并选择生态（npm / pip），添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+			})
+		}, func() {
+			ui.List(a.projects,
+				func(p store.ProjectSummary) int64 { return p.ID },
+				func(p store.ProjectSummary, _ ui.ListRow) { a.projectCard(p, c) },
+			).
+				Style(s.Grow(1), s.MinHeight(0)).
+				RowStyle(s.Of(s.Padding(0, 0, 12, 0))).
+				EstimatedRowHeight(190).
+				Label("项目列表")
 		})
 	})
 }
@@ -167,6 +185,7 @@ func statBlock(label, value string, color *s.Color) {
 func (a *App) reportPane(c *ui.Context) {
 	ui.Column().Style(paneStyle).Children(func() {
 		var cancelText func()
+		disposed := false
 		cancelPending := func() {
 			if cancelText != nil {
 				cancelText()
@@ -178,19 +197,31 @@ func (a *App) reportPane(c *ui.Context) {
 		ui.Watch(func() filterKey {
 			return filterKey{project: a.filterProject.Get(), severity: a.filterSeverity.Get()}
 		}, func(_, _ filterKey) {
+			if disposed {
+				return
+			}
 			cancelPending()
 			a.reloadReport(a.currentFilters())
 		})
 		ui.Watch(func() filterKey {
 			return filterKey{osv: a.filterOSV.Get(), component: a.filterComponent.Get()}
 		}, func(_, _ filterKey) {
+			if disposed {
+				return
+			}
 			cancelPending()
 			cancelText = c.After(filterDebounce, func() {
 				cancelText = nil
+				if disposed {
+					return
+				}
 				a.reloadReport(a.currentFilters())
 			})
 		})
-		ui.OnCleanup(cancelPending)
+		ui.OnCleanup(func() {
+			disposed = true
+			cancelPending()
+		})
 
 		ui.Column().Style(s.Gap(2)).Children(func() {
 			ui.Text("影响面报告").Style(s.FontSize(16), s.FontWeight(s.Semibold))
@@ -303,15 +334,17 @@ func (a *App) vulnCard(item report.Item) {
 				ui.Text("漏洞详情（全部项目最新快照）").Style(s.FontWeight(s.Semibold))
 				detailRow("OSV ID", detail.OsvID)
 				detailRow("严重级别", severityLabel(deref(detail.Severity)))
-				detailRow("修复版本", fixedText(detail.FixedVersion))
-				if detail.OsvURL != nil && *detail.OsvURL != "" {
-					ui.Row().Style(s.Gap(8)).Children(func() {
-						ui.Text("详情链接").Style(fieldStyle, s.Width(72))
+				detailRow("修复版本", fixedVersionValue(detail.FixedVersion))
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Text("详情链接").Style(fieldStyle, s.Width(72))
+					if detail.OsvURL != nil && *detail.OsvURL != "" {
 						ui.Link(*detail.OsvURL, *detail.OsvURL).Style(s.FontSize(12))
-					})
-				}
+					} else {
+						ui.Text("暂无").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					}
+				})
 				detailRow("摘要", summaryText(detail.Summary))
-				ui.Text(fmt.Sprintf("全部受影响（%d）", len(detail.Affected))).Style(fieldStyle)
+				ui.Text(fmt.Sprintf("受影响项目（%d）", len(detail.Affected))).Style(fieldStyle)
 				for _, aff := range detail.Affected {
 					ui.Text(fmt.Sprintf("%s · %s %s", aff.ProjectName, aff.Component, aff.Version)).Style(s.FontSize(12))
 				}
@@ -358,32 +391,39 @@ func (a *App) snapshotsPane() {
 			ui.Text(func() string { return shortenMiddle(a.snapProjectPath(), 110) }).
 				Style(pathText, s.SingleLine(true)).
 				Tooltip(func() string { return a.snapProjectPath() })
-			ui.Show(func() bool { return a.snapError.Get() != "" }, func() {
-				ui.Text(a.snapError).Style(s.TextColor(s.Palette.Danger))
-			})
-			ui.Show(func() bool { return len(a.snapshots.Get()) == 0 && a.snapError.Get() == "" }, func() {
+			ui.Show(func() bool { return a.snapMissing.Get() }, func() {
 				ui.Column().Style(cardStyle).Children(func() {
-					ui.Text("该项目还没有扫描记录").Style(s.FontWeight(s.Semibold))
-					ui.Text("返回项目列表点击「扫描」即可生成第一条快照。").Style(mutedStyle)
+					ui.Text("项目不存在或已被删除").Style(s.FontWeight(s.Semibold))
+					ui.Text("请返回项目列表重新选择。").Style(mutedStyle)
 				})
 			}, func() {
-				ui.Show(func() bool { return len(a.snapshots.Get()) > 0 }, func() {
-					ui.Column().Style(listCard).Children(func() {
-						ui.Row().Style(tableHeadRow).Children(func() {
-							ui.Text("扫描时间").Style(s.Width(150), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("状态").Style(s.Width(80), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("组件数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("漏洞数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("失败原因").Style(s.Grow(1), s.FontWeight(s.Semibold), s.FontSize(12))
+				ui.Show(func() bool { return a.snapError.Get() != "" }, func() {
+					ui.Text(a.snapError).Style(s.TextColor(s.Palette.Danger))
+				})
+				ui.Show(func() bool { return len(a.snapshots.Get()) == 0 && a.snapError.Get() == "" }, func() {
+					ui.Column().Style(cardStyle).Children(func() {
+						ui.Text("该项目还没有扫描记录").Style(s.FontWeight(s.Semibold))
+						ui.Text("返回项目列表点击「扫描」即可生成第一条快照。").Style(mutedStyle)
+					})
+				}, func() {
+					ui.Show(func() bool { return len(a.snapshots.Get()) > 0 }, func() {
+						ui.Column().Style(listCard).Children(func() {
+							ui.Row().Style(tableHeadRow).Children(func() {
+								ui.Text("扫描时间").Style(s.Width(150), s.FontWeight(s.Semibold), s.FontSize(12))
+								ui.Text("状态").Style(s.Width(80), s.FontWeight(s.Semibold), s.FontSize(12))
+								ui.Text("组件数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
+								ui.Text("漏洞数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
+								ui.Text("失败原因").Style(s.Grow(1), s.FontWeight(s.Semibold), s.FontSize(12))
+							})
+							ui.List(a.snapshots,
+								func(sn store.SnapshotSummary) int64 { return sn.ID },
+								func(sn store.SnapshotSummary, _ ui.ListRow) { a.snapshotRow(sn) },
+							).
+								Style(s.Grow(1), s.MinHeight(0)).
+								RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
+								EstimatedRowHeight(30).
+								Label("快照列表")
 						})
-						ui.List(a.snapshots,
-							func(sn store.SnapshotSummary) int64 { return sn.ID },
-							func(sn store.SnapshotSummary, _ ui.ListRow) { a.snapshotRow(sn) },
-						).
-							Style(s.Grow(1), s.MinHeight(0)).
-							RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
-							EstimatedRowHeight(30).
-							Label("快照列表")
 					})
 				})
 			})
