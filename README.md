@@ -51,8 +51,9 @@ sbom-impact/
 │   ├── scripts/         # OSV 索引构建脚本
 │   └── tests/           # pytest 测试
 ├── desktop/             # Go + MyGO 桌面版（纯 Go，无 cgo）
-│   ├── main.go          # 窗口入口：mygo 静态前端 + api 自定义协议
-│   ├── internal/        # store / sbom / osv / report / api / paths / web
+│   ├── main.go          # 窗口入口：默认 webview（mygo 静态前端 + api 协议），--native 用原生 UI；index 子命令
+│   ├── cmd/osvindex/    # 独立索引构建小工具（与 exe index 等价）
+│   ├── internal/        # store / sbom / osv / report / service / api / nativeui / osvindex / paths / web
 │   └── scripts/         # build.ps1：构建前端并嵌入 exe
 ├── frontend/            # Vue 3 + Vite 前端
 └── data/                # SQLite 数据库与 OSV 快照（不入库）
@@ -88,16 +89,25 @@ pnpm dev
 
 `desktop/` 是同一套 API 与前端界面的纯 Go 桌面壳：不监听任何端口，前端走 MyGO 的 `mygo` 方案，`/api/v1` 挂在 `api` 方案上（`protocol.HandleFunc("api", ...)`）。窗口加载嵌入的前端，退出即结束进程。
 
+- 默认窗口：webview 模式（嵌入 Vue 前端）。
+- `--native`：MyGO 原生 UI（`ui` 包直接绘制，不启动 webview），包含项目列表、影响面报告、快照历史三个页面，功能对齐 webview 版。
+- `index` 子命令：把本地 OSV 快照编译成紧凑 SQLite 索引（与 Python 的 `build_osv_index.py` 产出一致）；也可单独构建 `desktop/cmd/osvindex`。
+
 依赖：Go 1.27+（`E:\Dev\go\bin`）、pnpm。数据与 Python 版共用：默认读仓库根目录 `data/` 下的 SQLite 数据库与 OSV 索引。
 
 ```powershell
 # 1) 构建前端并嵌入 exe（输出 desktop/dist/sbom-impact.exe）
 pwsh -File desktop/scripts/build.ps1
 
-# 2) 运行（默认读仓库根目录 data/sbom_impact.db 与 data/osv-snapshot、data/osv-index）
+# 2) 运行（默认 webview；加 --native 用原生 UI）
 desktop\dist\sbom-impact.exe
+desktop\dist\sbom-impact.exe --native
 
-# 3) 测试（解析 / 版本匹配 / API）
+# 3) 重建 OSV 索引（默认 npm + pypi，输出到快照目录同级 osv-index）
+desktop\dist\sbom-impact.exe index --snapshot-dir data\osv-snapshot --index-dir data\osv-index
+#    或：cd desktop && go run ./cmd/osvindex --force
+
+# 4) 测试（解析 / 版本匹配 / 索引构建 / API / 原生 UI）
 cd desktop
 go test ./...
 ```

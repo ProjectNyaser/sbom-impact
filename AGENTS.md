@@ -10,7 +10,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 - 前端：Vue 3 + Vite，位于 `frontend/`
 - 后端：Python FastAPI，位于 `backend/`
-- 桌面版：纯 Go + MyGO（`github.com/egoist/mygo`，无 cgo），位于 `desktop/`；复用同一套前端与 `/api/v1` 契约，不监听端口（`mygo` 方案托管前端，`api` 方案托管 API）
+- 桌面版：纯 Go + MyGO（`github.com/egoist/mygo`，无 cgo），位于 `desktop/`；复用同一套前端与 `/api/v1` 契约，不监听端口（`mygo` 方案托管前端，`api` 方案托管 API）；`--native` 使用 MyGO 原生 UI，`index` 子命令重建 OSV 索引
 - 数据库：SQLite，文件位于 `data/`（不入库）
 - 需求与设计文档：`docs/requirements.md`、`docs/design.md`
 - 论文：`paper/paper.md`（纯 Markdown）
@@ -24,9 +24,12 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 桌面版分层（`desktop/`）：
 
-- `main.go` 窗口入口（`mygo.SetFrontend` + `protocol.HandleFunc("api", ...)`）
+- `main.go` 窗口入口（默认 `mygo.SetFrontend` + `protocol.HandleFunc("api", ...)`；`--native` 用 `ui.View`；`index` 子命令）
 - `internal/api/` 路由层（与 FastAPI 相同的 7 个接口与返回约定）
-- `internal/sbom/`、`internal/osv/`、`internal/report/` 逻辑层
+- `internal/service/` 项目添加/扫描/删除，API 与原生 UI 共用
+- `internal/sbom/`、`internal/osv/`、`internal/report/` 逻辑层（含 `osv.BuildIndex` 索引构建）
+- `internal/nativeui/` MyGO 原生 UI 三个页面（项目、影响面报告、快照历史）
+- `internal/osvindex/`、`cmd/osvindex/` 索引构建 CLI（与 exe 的 `index` 子命令等价）
 - `internal/store/` 数据层（modernc.org/sqlite）
 - `internal/web/` 嵌入 `frontend/dist`（由 `scripts/build.ps1` 复制到 `internal/web/static/`）
 
@@ -46,6 +49,8 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 测试：`cd backend && uv run pytest`
 - 前端构建：`cd frontend && pnpm build`
 - 桌面版构建：`pwsh -File desktop/scripts/build.ps1`（输出 `desktop/dist/sbom-impact.exe`）
+- 桌面版运行：`desktop\dist\sbom-impact.exe`（webview）或 `desktop\dist\sbom-impact.exe --native`（原生 UI）
+- 重建 OSV 索引：`desktop\dist\sbom-impact.exe index`（或 `cd desktop && go run ./cmd/osvindex`）
 - 桌面版测试：`cd desktop && go test ./...`（Go 在 `E:\Dev\go\bin`，需加 PATH）
 
 ## 4. 红线与禁区
