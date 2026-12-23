@@ -58,7 +58,7 @@ flowchart LR
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
-| ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；批 1 解析（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet）；名称归一化、版本比较、PURL；批 2 生态已注册元数据 |
+| ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；16 个生态解析器（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia）；名称归一化、版本比较、PURL |
 | sbom | `desktop/internal/sbom/sbom.go` | 调用注册表生态组件的 `Parse` 并转换为 CycloneDX components |
 | osv | `desktop/internal/osv/osv.go` | 读取本地 OSV 紧凑 SQLite 索引（优先）或回退扫描原始 JSON 快照，按生态与包名查询，按版本范围判断是否命中；跳过 withdrawn 记录 |
 | osv index | `desktop/internal/osv/index.go` | 把原始 OSV 快照编译成紧凑 SQLite 索引（`meta` + `vulns` + `file_state`，`format_version=1`） |
@@ -136,7 +136,7 @@ erDiagram
 | snapshot_id | INTEGER | 是 | 外键 → snapshots.id |
 | component_name | TEXT | 是 | 组件名 |
 | component_version | TEXT | 是 | 组件精确版本（取自 lockfile） |
-| ecosystem | TEXT | 是 | 生态：`npm` / `pypi` |
+| ecosystem | TEXT | 是 | 生态注册表 id（与 projects.ecosystem 相同：npm / pypi / maven / go / crates.io / ...） |
 | osv_id | TEXT | 是 | OSV 漏洞 ID，如 `GHSA-...` |
 | summary | TEXT | 否 | 漏洞摘要 |
 | severity | TEXT | 否 | 严重级别，缺失为 `unknown` |

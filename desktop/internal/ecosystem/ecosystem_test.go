@@ -239,13 +239,10 @@ func TestVersionComparisons(t *testing.T) {
 
 func TestParseErrorsForMissingAndUnsupported(t *testing.T) {
 	root := t.TempDir()
-	for _, id := range []string{"maven", "go", "crates.io", "rubygems", "packagist", "nuget"} {
+	for _, id := range []string{"maven", "go", "crates.io", "rubygems", "packagist", "nuget", "hex", "pub", "swifturl", "github-actions", "cran", "hackage", "opam", "julia"} {
 		if _, err := Get(id).Parse(root); err == nil {
 			t.Fatalf("%s should fail without its manifest", id)
 		}
-	}
-	if _, err := Get("hex").Parse(root); err == nil {
-		t.Fatal("batch 2 ecosystem without parser should return a clear error")
 	}
 }
 

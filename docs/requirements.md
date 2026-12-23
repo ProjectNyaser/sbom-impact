@@ -103,9 +103,9 @@ flowchart TD
 
 | 项 | 约束 |
 | --- | --- |
-| 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`uv.lock`、`pyproject.toml`；Maven：`pom.xml`（仅直接依赖，尽力解析属性/parent/dependencyManagement，不做传递依赖与 BOM import）；Go：`go.mod` require（含 indirect，不执行 replace）；crates.io：`Cargo.lock`；RubyGems：`Gemfile.lock` GEM specs；Packagist：`composer.lock`（packages + packages-dev）；NuGet：`packages.lock.json` / `packages.config` |
+| 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`uv.lock`、`pyproject.toml`；Maven：`pom.xml`（仅直接依赖，尽力解析属性/parent/dependencyManagement，不做传递依赖与 BOM import）；Go：`go.mod` require（含 indirect，不执行 replace）；crates.io：`Cargo.lock`；RubyGems：`Gemfile.lock` GEM specs；Packagist：`composer.lock`（packages + packages-dev）；NuGet：`packages.lock.json` / `packages.config`；Hex：`mix.lock`；Pub：`pubspec.lock`；SwiftURL：`Package.resolved`；GitHub Actions：`.github/workflows/*.yml|yaml` 的 `uses`；CRAN：`renv.lock`；Hackage：`cabal.project.freeze`；opam：`opam.locked` / `*.opam.locked` / `opam.lock`；Julia：`Manifest.toml` |
 | 版本匹配 | 只按 lockfile 中的精确版本匹配，不猜范围版本 |
-| 生态标识 | 使用生态注册表 id 与 OSV 生态名：`npm`、`PyPI`、`Maven`、`Go`、`crates.io`、`RubyGems`、`Packagist`（匹配带源前缀 `Packagist:*`）、`NuGet` 等；批 2 生态已注册元数据，解析器待后续批次 |
+| 生态标识 | 使用生态注册表 id 与 OSV 生态名：`npm`、`PyPI`、`Maven`、`Go`、`crates.io`、`RubyGems`、`Packagist`（匹配带源前缀 `Packagist:*`）、`NuGet`、`Hex`、`Pub`、`SwiftURL`、`GitHub Actions`、`CRAN`、`Hackage`、`opam`、`Julia` |
 | 漏洞数据 | 每个生态一份紧凑 SQLite 索引（`data/osv-index/<id>.sqlite`）与原始快照（`data/osv-snapshot/<OSVName>/`）；`index update` 默认流式增量同步并保留水位线，满 7 天或全量选项做完整 CSV diff；withdrawn 记录不写入索引 |
 | 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
 | 项目去重 | 同一本地路径只保存一个项目 |

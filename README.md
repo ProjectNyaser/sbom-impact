@@ -18,7 +18,7 @@
 - 生态：`desktop/internal/ecosystem` 组件注册表（`ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`），新增生态只需注册组件
 - 早期版本：`backend/`（Python FastAPI 参考实现）与 `frontend/`（Vue 3 + Vite 前端）保留，供 `--webview` 模式嵌入与结果对照，不再是主线
 
-## 生态支持（批 1）
+## 生态支持（16 个内置生态）
 
 | id | OSV 名 | 解析文件 | 解析范围与限制 |
 | --- | --- | --- | --- |
@@ -30,10 +30,16 @@
 | `rubygems` | `RubyGems` | `Gemfile.lock` | 只读 `GEM` 段的 specs 顶层 gem；跳过依赖行，去掉 `-x86_64-linux` 等平台后缀 |
 | `packagist` | `Packagist` | `composer.lock` | `packages` 与 `packages-dev`；匹配 OSV 生态名时接受 `Packagist:<source>` 前缀 |
 | `nuget` | `NuGet` | `packages.lock.json`、`packages.config` | 读取 resolved 版本；两个文件都存在时合并去重 |
+| `hex` | `Hex` | `mix.lock` | 只取 `{:hex, :pkg, "version"}` 条目；git/path 依赖跳过 |
+| `pub` | `Pub` | `pubspec.lock` | 只取 `source: hosted` 的包；path/git/sdk 跳过 |
+| `swifturl` | `SwiftURL` | `Package.resolved` | 支持 v1 `object.pins` 与 v2/v3 `pins`；包名取仓库地址（如 `github.com/apple/swift-atomics`）；只有 revision、没有版本号的 pin 跳过 |
+| `github-actions` | `GitHub Actions` | `.github/workflows/*.yml`、`*.yaml` | 解析 YAML 中的 `uses: owner/action@ref`；跳过 `./` 本地 action 与 `docker://`；`ref` 可以是 tag 或 commit SHA |
+| `cran` | `CRAN` | `renv.lock` | 只取 `Source: Repository` 的 CRAN/镜像包；Local/GitHub/Bioconductor 跳过 |
+| `hackage` | `Hackage` | `cabal.project.freeze` | 提取 `any.<pkg> ==<version>` 约束；其他非精确约束忽略 |
+| `opam` | `opam` | `opam.locked`、`*.opam.locked`、`opam.lock` | 只提取 `"pkg" {= "version"}` 精确约束；其他 opam 约束形式忽略 |
+| `julia` | `Julia` | `Manifest.toml` | 支持 `[[deps.Pkg]]` 与旧式 `[[Pkg]]`；无 `version` 的标准库/Artifact 条目跳过 |
 
-批 2 生态（`hex`、`pub`、`swifturl`、`github-actions`、`cran`、`hackage`、`opam`、`julia`）已注册元数据、OSV 名与索引名，可用于 `index fetch / build / update / list` 与界面状态展示；依赖解析器尚未实现，扫描时返回失败快照并说明暂未支持。
-
-版本比较：npm / Go / crates.io / Packagist 等 semver 系复用 semver；PyPI 用 PEP 440；Maven 用 ComparableVersion 风格限定词顺序（`alpha < beta < milestone < rc < snapshot < release < sp < unknown`）；RubyGems 用分段预发布规则；NuGet 比较四段数字与预发布标签；CRAN 把 `.` / `-` / `+` 当分段分隔；opam 把 `~` 排在预发布最低位；其他无法解析的版本回退到通用 token 比较（数字段按大整数、字母段忽略大小写，数字大于字母）。
+版本比较：npm / Go / crates.io / Packagist / Hex / Pub / SwiftURL / GitHub Actions / Julia 等 semver 系复用 semver；PyPI 用 PEP 440；Maven 用 ComparableVersion 风格限定词顺序（`alpha < beta < milestone < rc < snapshot < release < sp < unknown`）；RubyGems 用分段预发布规则；NuGet 比较四段数字与预发布标签；CRAN 把 `.` / `-` / `+` 当分段分隔；opam 把 `~` 排在预发布最低位；Hackage 与无法解析的版本回退到通用 token 比较（数字段按大整数、字母段忽略大小写，数字大于字母）。
 
 ## 目录结构
 
@@ -48,7 +54,7 @@ sbom-impact/
 ├── desktop/             # Go + MyGO 桌面应用（主线，纯 Go，无 cgo）
 │   ├── main.go          # 默认原生 UI；--webview 可选；index 子命令
 │   ├── internal/
-│   │   ├── ecosystem/   # 生态组件接口、注册表、批 1 解析器、规范化、版本比较、PURL
+│   │   ├── ecosystem/   # 生态组件接口、注册表、16 个生态解析器、规范化、版本比较、PURL
 │   │   ├── store/       # SQLite（projects / snapshots / vulnerability_hits，含旧 CHECK 迁移）
 │   │   ├── sbom/        # 调用生态组件生成 CycloneDX components
 │   │   ├── osv/         # OSV 匹配、严重级别、索引构建、fetch、update（流式增量 + 周期全量 diff）

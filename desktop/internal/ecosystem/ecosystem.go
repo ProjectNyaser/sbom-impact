@@ -204,46 +204,59 @@ func registerBuiltins() {
 		compare:   compareNuGet,
 		parse:     parseNuGet,
 	})
-	// Batch 2 ecosystems: metadata is registered now so index fetch/list and
-	// the registry see the full OSV package ecosystem set; parsers land later.
+	// 批 2 生态：批 1 完成后补齐解析器与锁文件支持。
 	Register(&descriptor{
 		id: "hex", name: "Hex", osvName: "Hex", purlType: "hex",
 		lockfiles: []string{"mix.lock"},
+		normalize: func(s string) string { return strings.ToLower(strings.TrimSpace(s)) },
+		compare:   compareSemverLoose,
+		parse:     parseHex,
 	})
 	Register(&descriptor{
 		id: "pub", name: "Pub", osvName: "Pub", purlType: "pub",
 		lockfiles: []string{"pubspec.lock"},
 		normalize: func(s string) string { return strings.ToLower(strings.TrimSpace(s)) },
 		compare:   compareSemverLoose,
+		parse:     parsePub,
 	})
 	Register(&descriptor{
 		id: "swifturl", name: "SwiftURL", osvName: "SwiftURL", purlType: "swift",
 		lockfiles: []string{"Package.resolved"},
+		normalize: normalizeSwiftName,
 		compare:   compareSemverLoose,
+		parse:     parseSwift,
 	})
 	Register(&descriptor{
 		id: "github-actions", name: "GitHub Actions", osvName: "GitHub Actions", purlType: "githubactions",
 		lockfiles: []string{".github/workflows/*.yml", ".github/workflows/*.yaml"},
 		normalize: func(s string) string { return strings.ToLower(strings.TrimSpace(s)) },
 		compare:   compareSemverLoose,
+		parse:     parseGitHubActions,
 	})
 	Register(&descriptor{
 		id: "cran", name: "CRAN", osvName: "CRAN", purlType: "cran",
 		lockfiles: []string{"renv.lock"},
 		compare:   compareCRAN,
+		parse:     parseCRAN,
 	})
 	Register(&descriptor{
 		id: "hackage", name: "Hackage", osvName: "Hackage", purlType: "hackage",
 		lockfiles: []string{"cabal.project.freeze"},
+		normalize: func(s string) string { return strings.ToLower(strings.TrimSpace(s)) },
+		compare:   compareGeneric,
+		parse:     parseHackage,
 	})
 	Register(&descriptor{
 		id: "opam", name: "opam", osvName: "opam", purlType: "opam",
-		lockfiles: []string{"opam.lock"},
+		lockfiles: []string{"opam.locked", "*.opam.locked", "opam.lock"},
+		normalize: func(s string) string { return strings.ToLower(strings.TrimSpace(s)) },
 		compare:   compareOpam,
+		parse:     parseOpam,
 	})
 	Register(&descriptor{
 		id: "julia", name: "Julia", osvName: "Julia", purlType: "julia",
 		lockfiles: []string{"Manifest.toml"},
 		compare:   compareSemverLoose,
+		parse:     parseJulia,
 	})
 }
