@@ -7,14 +7,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
-	"sbom-impact/desktop/internal/osv"
 	"sbom-impact/desktop/internal/report"
-	"sbom-impact/desktop/internal/sbom"
+	"sbom-impact/desktop/internal/service"
 	"sbom-impact/desktop/internal/store"
 )
 
@@ -193,55 +190,26 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawPath := strings.TrimSpace(*payload.Path)
-	if rawPath == "" {
-		writeDetail(w, http.StatusBadRequest, "路径不存在")
-		return
-	}
-	info, statErr := os.Stat(rawPath)
-	if statErr != nil {
-		writeDetail(w, http.StatusBadRequest, "路径不存在")
-		return
-	}
-	if !info.IsDir() {
-		writeDetail(w, http.StatusBadRequest, "路径不是目录")
-		return
-	}
-	resolved, err := filepath.Abs(rawPath)
-	if err != nil {
-		resolved = rawPath
-	}
-	if real, err := filepath.EvalSymlinks(resolved); err == nil {
-		resolved = real
-	}
-	existing, err := s.st.GetProjectByPath(resolved)
-	if err != nil {
-		writeInternal(w, err)
-		return
-	}
-	if existing != nil {
-		writeDetail(w, http.StatusConflict, "该项目路径已存在")
-		return
-	}
 	name := ""
 	if payload.Name != nil {
-		name = strings.TrimSpace(*payload.Name)
+		name = *payload.Name
 	}
-	if name == "" {
-		base := filepath.Base(filepath.Clean(rawPath))
-		if base == "." || base == "" || base == string(filepath.Separator) {
-			name = resolved
-		} else {
-			name = base
-		}
-	}
-	project, err := s.st.CreateProject(name, resolved, *payload.Ecosystem)
+	project, err := service.CreateProject(s.st, service.CreateInput{
+		Name:      name,
+		Path:      *payload.Path,
+		Ecosystem: *payload.Ecosystem,
+	})
 	if err != nil {
-		if errors.Is(err, store.ErrDuplicatePath) {
+		switch {
+		case errors.Is(err, service.ErrPathMissing):
+			writeDetail(w, http.StatusBadRequest, "路径不存在")
+		case errors.Is(err, service.ErrNotDir):
+			writeDetail(w, http.StatusBadRequest, "路径不是目录")
+		case errors.Is(err, service.ErrDuplicatePath):
 			writeDetail(w, http.StatusConflict, "该项目路径已存在")
-			return
+		default:
+			writeInternal(w, err)
 		}
-		writeInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, project)
@@ -279,79 +247,22 @@ type scanResult struct {
 }
 
 func (s *Server) scanProject(w http.ResponseWriter, id int64) {
-	project, err := s.st.GetProject(id)
+	result, err := service.ScanProject(s.st, id)
 	if err != nil {
-		writeInternal(w, err)
-		return
-	}
-	if project == nil {
-		writeDetail(w, http.StatusNotFound, "项目不存在")
-		return
-	}
-	components, parseErr := sbom.ParseComponents(project.Path, project.Ecosystem)
-	if parseErr != nil {
-		message := parseErr.Error()
-		snapshot, err := s.st.CreateSnapshot(project.ID, "failed", []byte("[]"), 0, &message)
-		if err != nil {
-			writeInternal(w, err)
+		if errors.Is(err, service.ErrProjectNotFound) {
+			writeDetail(w, http.StatusNotFound, "项目不存在")
 			return
 		}
-		writeJSON(w, http.StatusOK, scanResult{
-			SnapshotID: snapshot.ID,
-			Status:     "failed",
-			Error:      &message,
-		})
-		return
-	}
-
-	var warning *string
-	hits := []osv.Hit{}
-	if osv.SnapshotAvailable(project.Ecosystem) {
-		hits, err = osv.MatchComponents(components)
-		if err != nil {
-			writeInternal(w, err)
-			return
-		}
-	} else {
-		text := "本地 OSV 快照缺失，请先准备 OSV 快照；本次未执行漏洞匹配"
-		warning = &text
-	}
-
-	payload, err := json.Marshal(components)
-	if err != nil {
-		writeInternal(w, err)
-		return
-	}
-	snapshot, err := s.st.CreateSnapshot(project.ID, "success", payload, len(components), nil)
-	if err != nil {
-		writeInternal(w, err)
-		return
-	}
-	hitInputs := make([]store.HitInput, 0, len(hits))
-	for _, hit := range hits {
-		summary := hit.Summary
-		severity := hit.Severity
-		hitInputs = append(hitInputs, store.HitInput{
-			ComponentName:    hit.ComponentName,
-			ComponentVersion: hit.ComponentVersion,
-			Ecosystem:        hit.Ecosystem,
-			OsvID:            hit.OsvID,
-			Summary:          &summary,
-			Severity:         &severity,
-			FixedVersion:     hit.FixedVersion,
-			OsvURL:           hit.OsvURL,
-		})
-	}
-	if _, err := s.st.AddHits(snapshot.ID, hitInputs); err != nil {
 		writeInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, scanResult{
-		SnapshotID:     snapshot.ID,
-		Status:         "success",
-		ComponentCount: len(components),
-		VulnCount:      len(hits),
-		Warning:        warning,
+		SnapshotID:     result.SnapshotID,
+		Status:         result.Status,
+		ComponentCount: result.ComponentCount,
+		VulnCount:      result.VulnCount,
+		Error:          result.Error,
+		Warning:        result.Warning,
 	})
 }
 
