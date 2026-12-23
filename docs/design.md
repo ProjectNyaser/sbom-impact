@@ -32,7 +32,7 @@ flowchart LR
 
 | 页面 | 原生 UI | WebView 路由（可选） | 职责 |
 | --- | --- | --- | --- |
-| 项目列表 | `internal/nativeui` 项目页 | `/` | 项目卡片、添加项目、异步扫描、删除确认、显示最近扫描状态 |
+| 项目列表 | `internal/nativeui` 项目页 | `/` | 项目卡片、添加项目（选择文件夹或输入路径，自动识别生态并可手动覆盖）、异步扫描、删除确认、显示最近扫描状态 |
 | 影响面报告 | `internal/nativeui` 报告页 | `/report` | 汇总数字、按项目/严重级别/OSV ID/组件筛选、漏洞详情展开、升级建议 |
 | 快照历史 | `internal/nativeui` 快照页 | `/projects/:id/snapshots` | 单个项目的扫描历史与每次快照的漏洞数 |
 | 漏洞库 | `internal/nativeui` 漏洞库页 | —（仅原生 UI） | 列出全部内置生态的 OSV 单文件状态（就绪 / 未准备）、记录数、文件大小，单行更新、一键更新与进度/错误提示 |
@@ -44,7 +44,7 @@ flowchart LR
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
 | 窗口入口 | `desktop/main.go` | 默认打开原生 UI 窗口；`--webview` 注册 `mygo` 静态资源与 `api` 协议处理器；`index` 子命令提供 update / list |
-| 界面层 | `desktop/internal/nativeui/` | MyGO 原生 UI 四页、筛选防抖、异步扫描状态与回调保护、漏洞库状态与后台同步 |
+| 界面层 | `desktop/internal/nativeui/` | MyGO 原生 UI 四页、筛选防抖、异步扫描状态与回调保护、添加项目的文件夹选择（`pickDirFn` 可注入）与路径变化自动识别生态（`detectFn` 可注入）、漏洞库状态与后台同步 |
 | 接口层（可选） | `desktop/internal/api/` | 接收 `/api/v1` 请求、参数校验、调用服务层、返回 JSON |
 | 服务层 | `desktop/internal/service/` | 项目添加/扫描/删除，原生 UI 与接口层共用 |
 | 逻辑层 | `desktop/internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
@@ -57,13 +57,24 @@ flowchart LR
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
-| ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；16 个生态解析器（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia）；名称归一化、版本比较、PURL |
+| ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；16 个生态解析器（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia）；名称归一化、版本比较、PURL；目录探测 `Detect(root)`（`detect.go`） |
 | sbom | `desktop/internal/sbom/sbom.go` | 调用注册表生态组件的 `Parse` 并转换为 CycloneDX components |
 | osv | `desktop/internal/osv/osv.go` | 读取该生态本地 OSV SQLite 文件 `vulns` 表，按生态与包名查询，按版本范围判断是否命中；withdrawn 记录无 `vulns` 行，不参与匹配 |
 | osv schema | `desktop/internal/osv/index.go` | 单文件 schema（`meta` + `records` + `vulns`，`format_version=3`，不存原始 JSON）与 OSV 记录到索引行的转换 |
 | osv fetch/update | `desktop/internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全校验、不落盘解压）；把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 做集合同构对比；流式轻量增量、7 天全量 diff、`--force` 全量单事务写入 |
 | severity | `desktop/internal/osv/severity.go` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
 | report | `desktop/internal/report/report.go` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
+
+### 2.4 项目目录与生态自动识别
+
+添加项目时「本地路径」旁提供「选择文件夹…」，调用 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，结果通过 `c.Post` 回 UI 线程，弹窗期间按钮禁用；取消不改变表单，错误显示在表单错误区。选择文件夹与手输/粘贴路径变化都会触发 `ecosystem.Detect(root)`，成功时设置 `formEcosystem` 并显示「已识别：<id>（<evidence>）」，失败显示「未能识别生态，请手动选择」且保留当前生态；空路径清除提示。
+
+识别顺序在 `detect.go` 中固定为两层，命中即停：
+
+1. 锁文件层：npm（`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`）→ pypi（`uv.lock`）→ crates.io（`Cargo.lock`）→ rubygems（`Gemfile.lock`）→ packagist（`composer.lock`）→ nuget（`packages.lock.json`）→ hex（`mix.lock`）→ pub（`pubspec.lock`）→ swifturl（`Package.resolved`）→ cran（`renv.lock`）→ hackage（`cabal.project.freeze`）→ opam（`opam.locked`、`*.opam.locked`）→ julia（`Manifest.toml`）。
+2. 清单文件层：npm（`package.json`）→ pypi（`requirements.txt`、`requirements-*.txt`、`pyproject.toml`、`Pipfile`）→ maven（`pom.xml`）→ go（`go.mod`）→ crates.io（`Cargo.toml`）→ rubygems（`Gemfile`）→ packagist（`composer.json`）→ nuget（`packages.config`、`*.csproj`）→ hex（`mix.exs`）→ pub（`pubspec.yaml`）→ github-actions（`.github/workflows/*.yml`、`*.yaml`）→ hackage（`*.cabal`）→ opam（`*.opam`）→ julia（`Project.toml`）。
+
+按上述规则表的顺序逐条 glob，同一层内命中即停，多个 glob 命中按文件名排序取第一个；evidence 返回相对项目根的斜杠路径。规则集中写在 `detect.go` 的固定规则表里，不在业务代码里写死判断。空目录、不存在的路径、文件路径均返回未识别。手动修改生态下拉后同一路径不再触发识别覆盖，路径变化时才重新识别；WebView 与 `/api/v1` 不参与识别，仍使用显式 `ecosystem`。
 
 ## 3. 核心数据库表结构与 ER 图
 

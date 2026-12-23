@@ -41,6 +41,17 @@
 
 版本比较：npm / Go / crates.io / Packagist / Hex / Pub / SwiftURL / GitHub Actions / Julia 等 semver 系复用 semver；PyPI 用 PEP 440；Maven 用 ComparableVersion 风格限定词顺序（`alpha < beta < milestone < rc < snapshot < release < sp < unknown`）；RubyGems 用分段预发布规则；NuGet 比较四段数字与预发布标签；CRAN 把 `.` / `-` / `+` 当分段分隔；opam 把 `~` 排在预发布最低位；Hackage 与无法解析的版本回退到通用 token 比较（数字段按大整数、字母段忽略大小写，数字大于字母）。
 
+## 添加项目与生态自动识别
+
+添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.Detect` 自动识别生态（`internal/ecosystem/detect.go`），成功时切换生态下拉并显示如「已识别：npm（package-lock.json）」的提示（evidence 为相对项目根目录的命中文件）；无法识别时提示「未能识别生态，请手动选择」，当前生态保持不变。仍可手动修改生态下拉：同一路径不会重复识别覆盖手动选择，路径再次变化时重新识别。
+
+识别顺序固定：先锁文件/状态文件，再清单文件；同一层内按下列顺序检查，命中即停，glob 命中按文件名排序取第一个：
+
+1. 锁文件层：npm（`package-lock.json` → `pnpm-lock.yaml` → `yarn.lock`）→ pypi（`uv.lock`）→ crates.io（`Cargo.lock`）→ rubygems（`Gemfile.lock`）→ packagist（`composer.lock`）→ nuget（`packages.lock.json`）→ hex（`mix.lock`）→ pub（`pubspec.lock`）→ swifturl（`Package.resolved`）→ cran（`renv.lock`）→ hackage（`cabal.project.freeze`）→ opam（`opam.locked` → `*.opam.locked`）→ julia（`Manifest.toml`）。
+2. 清单文件层：npm（`package.json`）→ pypi（`requirements.txt` → `requirements-*.txt` → `pyproject.toml` → `Pipfile`）→ maven（`pom.xml`）→ go（`go.mod`）→ crates.io（`Cargo.toml`）→ rubygems（`Gemfile`）→ packagist（`composer.json`）→ nuget（`packages.config` → `*.csproj`）→ hex（`mix.exs`）→ pub（`pubspec.yaml`）→ github-actions（`.github/workflows/*.yml` → `*.yaml`）→ hackage（`*.cabal`）→ opam（`*.opam`）→ julia（`Project.toml`）。
+
+例如目录同时有 `pom.xml` 和 `Cargo.lock` 时识别为 crates.io（锁文件优先）；同时只有 `pom.xml` 和 `package.json` 时识别为 npm（同一层按固定顺序）。空目录、不存在的路径或传入文件路径返回未识别。
+
 ## 目录结构
 
 ```

@@ -47,7 +47,7 @@
 
 | 编号 | 功能模块 | 功能描述（MVP 最低要求） | 优先级 |
 | :--- | :--- | :--- | :--- |
-| F1 | 项目接入与 SBOM 生成 | 添加本地项目目录并从生态注册表选择生态（内置 16 个 OSV 包管理生态，覆盖 npm / pip / Maven / Go / crates.io / RubyGems / Packagist / NuGet / Hex / Pub / SwiftURL / GitHub Actions / CRAN / Hackage / opam / Julia），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | 必须 |
+| F1 | 项目接入与 SBOM 生成 | 添加本地项目目录：可选文件夹或输入路径，自动识别生态（锁文件优先于清单文件，可手动覆盖），从生态注册表选择生态（内置 16 个 OSV 包管理生态，覆盖 npm / pip / Maven / Go / crates.io / RubyGems / Packagist / NuGet / Hex / Pub / SwiftURL / GitHub Actions / CRAN / Hackage / opam / Julia），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | 必须 |
 | F2 | 漏洞匹配与影响面分析 | 用每个生态一个本地 OSV SQLite 文件匹配 SBOM 中的组件与版本，按项目、组件、漏洞三级聚合影响面 | 必须 |
 | F3 | 影响面报告、升级建议与漏洞库 | 四页桌面界面（项目、影响面报告、快照历史、漏洞库）展示受影响项目、组件当前版本、修复版本与升级优先级，支持筛选、历史记录以及漏洞库一键更新与状态刷新 | 必须 |
 
@@ -58,7 +58,7 @@ flowchart TD
     A[启动桌面应用] --> L[漏洞库页 / index update、index list]
     L -->|全量或增量同步| OSV[(本地 OSV 数据 data/osv/<id>.sqlite)]
     L --> B[项目列表]
-    B -->|添加项目| C[填写本地项目路径并从 16 个生态注册表选择生态]
+    B -->|添加项目| C[选择项目文件夹或输入路径，自动识别生态并可手动覆盖]
     C --> D[点击扫描]
     D --> E[解析依赖声明文件]
     E --> F[生成 CycloneDX 格式 SBOM]
@@ -104,9 +104,9 @@ flowchart TB
 
 ## 4.2 功能模块划分
 
-- **界面模块**：MyGO 原生 UI 四个页面（`desktop/internal/nativeui/`）：项目列表、影响面报告、快照历史、漏洞库；项目、漏洞、快照三类列表用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调。漏洞库页每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」，页头提供「一键更新」「刷新状态」；任务在 goroutine 中执行、显示进度、禁用重入、完成后刷新；无可用漏洞库时项目页显示提示与跳转按钮。可选的 WebView 模式通过 `api` 自定义协议访问 `/api/v1`。
+- **界面模块**：MyGO 原生 UI 四个页面（`desktop/internal/nativeui/`）：项目列表、影响面报告、快照历史、漏洞库；项目、漏洞、快照三类列表用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调。添加项目表单的「本地路径」旁提供「选择文件夹…」，通过 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，经 `c.Post` 回到 UI 线程，弹窗期间禁用按钮，取消不修改表单；选择文件夹与手输路径变化都会调用 `ecosystem.Detect` 自动识别生态，成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」，仍保留手动下拉覆盖。漏洞库页每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」，页头提供「一键更新」「刷新状态」；任务在 goroutine 中执行、显示进度、禁用重入、完成后刷新；无可用漏洞库时项目页显示提示与跳转按钮。可选的 WebView 模式通过 `api` 自定义协议访问 `/api/v1`。
 - **服务与接口层**：`internal/service/` 负责项目添加（从注册表校验生态）、扫描、删除，原生 UI 与接口层共用；`internal/api/` 提供与接口契约一致的 `/api/v1` 七个接口（`--webview` 模式）。
-- **逻辑层**：`internal/ecosystem/` 注册表与 16 个生态组件（解析、规范化、版本比较、PURL）；`internal/sbom/` 调用注册表生态组件生成 SBOM；`internal/osv/` 负责漏洞匹配、严重级别、单文件存储、下载与集合同构同步；`internal/report/` 负责影响面聚合。
+- **逻辑层**：`internal/ecosystem/` 注册表与 16 个生态组件（解析、规范化、版本比较、PURL），以及目录探测 `Detect(root)`：先锁文件层（npm package-lock/pnpm/yarn、pypi uv.lock、crates.io Cargo.lock、rubygems Gemfile.lock、packagist composer.lock、nuget packages.lock.json、hex mix.lock、pub pubspec.lock、swifturl Package.resolved、cran renv.lock、hackage cabal.project.freeze、opam opam.locked、julia Manifest.toml）再清单文件层（npm package.json、pypi requirements.txt/requirements-*.txt/pyproject.toml/Pipfile、maven pom.xml、go go.mod、crates.io Cargo.toml、rubygems Gemfile、packagist composer.json、nuget packages.config/*.csproj、hex mix.exs、pub pubspec.yaml、github-actions workflow yml/yaml、hackage *.cabal、opam *.opam、julia Project.toml），各层固定顺序命中即停，返回注册表 id 与相对命中文件名；`internal/sbom/` 调用注册表生态组件生成 SBOM；`internal/osv/` 负责漏洞匹配、严重级别、单文件存储、下载与集合同构同步；`internal/report/` 负责影响面聚合。
 - **数据层与漏洞库 CLI**：`internal/store/` 通过 `modernc.org/sqlite` 读写项目、快照、漏洞命中三张表，并在打开旧库时自动迁移 npm/pypi CHECK 约束；`internal/osvindex/` 与 `cmd/osvindex/` 实现 `index update / list`（与 `sbom-impact.exe` 的 `index` 子命令等价，同一入口）。
 
 ## 4.3 数据库表结构设计
@@ -174,7 +174,7 @@ WebView 模式经 MyGO 的 `api` 自定义协议提供以下接口（路径前�
 
 ### （1）系统主界面 / 项目列表
 
-系统默认启动 MyGO 原生 UI，而不是 WebView。窗口顶部有四个页签：「项目」「影响面报告」「快照历史」「漏洞库」。项目列表页上方是添加表单：填写本地项目路径、从注册表读取的 16 个生态中选择生态（npm / pip / Maven / Go / crates.io / ...），项目名称可留空（默认取目录名）；下方卡片展示每个项目的名称、生态、路径（等宽字体底框，长路径中间省略）、最近扫描状态、组件数与漏洞命中数，并提供「扫描」「查看快照」「删除（二次确认）」操作。没有任何可用漏洞库数据时，页面会显示「本地 OSV 漏洞库尚未准备」提示和「前往漏洞库」按钮。图中是两条真实数据：Files2Picture（npm）解析出 143 个组件、命中 25 个漏洞，状态为成功；OptioBackend（pip）因 requirements.txt 未锁定精确版本而失败，卡片直接给出具体原因。
+系统默认启动 MyGO 原生 UI，而不是 WebView。窗口顶部有四个页签：「项目」「影响面报告」「快照历史」「漏洞库」。项目列表页上方是添加表单：「本地路径」旁可点「选择文件夹…」或直接输入/粘贴路径，路径变化后自动识别生态并显示提示（如「已识别：npm（package-lock.json）」），也可从注册表读取的 16 个生态中手动覆盖（npm / pip / Maven / Go / crates.io / ...），项目名称可留空（默认取目录名）；下方卡片展示每个项目的名称、生态、路径（等宽字体底框，长路径中间省略）、最近扫描状态、组件数与漏洞命中数，并提供「扫描」「查看快照」「删除（二次确认）」操作。没有任何可用漏洞库数据时，页面会显示「本地 OSV 漏洞库尚未准备」提示和「前往漏洞库」按钮。图中是两条真实数据：Files2Picture（npm）解析出 143 个组件、命中 25 个漏洞，状态为成功；OptioBackend（pip）因 requirements.txt 未锁定精确版本而失败，卡片直接给出具体原因。
 
 ![系统主界面](./assets/01-home.png)
 
@@ -301,7 +301,7 @@ desktop\dist\sbom-impact.exe --webview
 ## 6.3 访问方式与演示账号
 
 - **访问方式**：无需浏览器与端口地址，双击 `desktop\dist\sbom-impact.exe` 打开 MyGO 窗口即用；`--webview` 模式也不监听端口，页面经 MyGO 的 `mygo` 方案加载，接口经 `api` 自定义协议访问（Windows 下为 `http://api.localhost`）。
-- **演示账号**：MVP 无需登录，打开窗口即用；首次使用先到「漏洞库」页一键更新（或使用 `index update`），再到项目列表页添加本地项目路径与生态，点击「扫描」即可查看影响面报告与快照历史。
+- **演示账号**：MVP 无需登录，打开窗口即用；首次使用先到「漏洞库」页一键更新（或使用 `index update`），再到项目列表页点「选择文件夹…」或输入本地项目路径（自动识别生态，可手动覆盖），点击「扫描」即可查看影响面报告与快照历史。
 
 ---
 
@@ -311,11 +311,11 @@ desktop\dist\sbom-impact.exe --webview
 
 截至实训结束，MVP 的三项核心功能全部落地并跑通「接入项目 → 生成 SBOM 并匹配漏洞 → 查看影响面与升级建议」闭环：
 
-- **F1 项目接入与 SBOM 生成**：支持添加本地项目目录（解析为绝对路径并按路径去重），新增 `internal/ecosystem` 注册表与 16 个内置生态组件：npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia；各组件负责解析 lockfile 或清单（如 `pom.xml`、`go.mod`、`Cargo.lock`、`Gemfile.lock`、`composer.lock`、`packages.lock.json` / `packages.config`、`mix.lock`、`pubspec.lock`、`Package.resolved`、workflow 的 `uses:`、`renv.lock`、`cabal.project.freeze`、opam 锁定文件、`Manifest.toml`，npm 与 pip 兼容原有格式），生成 CycloneDX components 存入快照；解析失败写入 failed 快照并保留可读原因。
+- **F1 项目接入与 SBOM 生成**：支持添加本地项目目录（解析为绝对路径并按路径去重），可通过「选择文件夹…」或手输路径选择目录，原生 UI 在路径变化时调用 `ecosystem.Detect` 自动识别生态：先查锁文件层再查清单文件层，每层按固定顺序命中即停，成功切换生态下拉并显示「已识别：<id>（<evidence>）」，无法识别时提示手动选择且保留当前生态；手动修改下拉后同一路径不再覆盖，路径再次变化才重新识别。新增 `internal/ecosystem` 注册表与 16 个内置生态组件：npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia；各组件负责解析 lockfile 或清单（如 `pom.xml`、`go.mod`、`Cargo.lock`、`Gemfile.lock`、`composer.lock`、`packages.lock.json` / `packages.config`、`mix.lock`、`pubspec.lock`、`Package.resolved`、workflow 的 `uses:`、`renv.lock`、`cabal.project.freeze`、opam 锁定文件、`Manifest.toml`，npm 与 pip 兼容原有格式），生成 CycloneDX components 存入快照；解析失败写入 failed 快照并保留可读原因。
 - **F2 漏洞匹配与影响面分析**：按生态从 OSV 官方数据源更新（`index update`），每个生态写入一个 `format_version=3` 的 SQLite 单文件（`meta + records + vulns`，不存原始 JSON），首次或 `--force` 下载 `all.zip` 并在同一事务写入全部 `records`、non-withdrawn 的 `vulns` 行与 `meta`（随后 `VACUUM`）；之后把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 集合同构对比，水位线取 `MAX(records.modified)`，轻量增量流式早停，满 7 天或 `--full-diff` 做完整 diff 并清理远端删除条目；withdrawn 记录保留在 `records` 但不生成 `vulns` 行。匹配按注册表 `OSVName` 与 `MatchOSV` 查询 `vulns`（Packagist 接受带源前缀），按包名与该生态版本比较器（semver、PEP 440、Maven ComparableVersion、RubyGems、NuGet 等）匹配版本范围，给出最小修复版本；严重级别优先取 OSV 的 database_specific，其次由 CVSS 向量计算；同一漏洞按项目、组件、漏洞三级聚合。
 - **F3 影响面报告与升级建议**：桌面界面默认原生 UI、`--webview` 可选；原生 UI 四个页签（项目、影响面报告、快照历史、漏洞库），报告支持按项目、严重级别、漏洞 ID、组件名组合筛选（文本 300ms 防抖），漏洞详情原位展开，快照历史支持「全部项目」汇总与按项目回看；项目、漏洞、快照三类列表虚拟化，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调；漏洞库页展示 16 个生态的就绪/未准备状态、记录数与文件大小，支持单行更新、一键更新与刷新状态，任务中禁用按钮并显示进度与错误；SQLite 持久化，重新打开应用数据仍在。
 - **真实数据验证**：不存 raw 的 v3 单文件实测 npm（234,833 条记录，234,846 条目，69.5 MB / 72,900,608 字节，全量 26.8 秒）、PyPI（27,437 条记录，27,893 条目，34.1 MB / 35,753,984 字节，全量 6.6 秒；随后无变动轻量增量 0.6 秒），相比 v2（553.8 MB / 135.1 MB）显著缩小；另实测 Maven（7,391 条记录，15.8 MB，6.3 秒）、Go（10,291 条记录，13,089 条目，5.2 MB，4.5 秒）、crates.io（3,363 条记录，3,801 条目，1.3 MB，2.9 秒）；对 Files2Picture（npm，143 个组件）扫描命中 25 条漏洞（高危 14、中危 9、低危 2；旧快照四次为 24 条，与早期参考实现逐字段一致，OSV 更新后新增一条）；对 OptioBackend（pip）扫描时因 requirements.txt 未锁定精确版本返回失败与明确提示；多生态项目实测：optio-server（Maven，4 组件 0 命中）、bookshop（Maven，6 组件 1 命中）、RoboCopyGUI（crates.io，434 组件 16 命中）、ntqq-signsrv（crates.io，81 组件 4 命中）、sbom-impact desktop（Go，26 组件 3 命中）。
-- **质量保障**：Go 侧 89 个测试函数覆盖 16 个生态的解析/归一化/版本边界、CVSS 分级、v3 单文件全量写入、集合同构增量与完整 diff、withdrawn 存储与过滤、v2 旧文件未准备与全量重建、7 个接口与原生 UI 交互（`ui.NewTester` 覆盖添加→扫描→报告筛选→展开详情→快照→删除、全部项目快照汇总，以及列表虚拟化、300ms 防抖、异步扫描取消、漏洞库状态与更新进度）；`go vet` 与 `gofmt` 无告警；两种窗口模式均实机走查通过。
+- **质量保障**：Go 侧 99 个测试函数覆盖 16 个生态的解析/归一化/版本边界、目录探测与优先级/空目录/缺失路径、CVSS 分级、v3 单文件全量写入、集合同构增量与完整 diff、withdrawn 存储与过滤、v2 旧文件未准备与全量重建、7 个接口与原生 UI 交互（`ui.NewTester` 覆盖添加→扫描→报告筛选→展开详情→快照→删除、全部项目快照汇总、选择文件夹的取消/错误/防重入与自动识别、手输路径识别与手动覆盖不回落，以及列表虚拟化、300ms 防抖、异步扫描取消、漏洞库状态与更新进度）；`go vet` 与 `gofmt` 无告警；两种窗口模式均实机走查通过。
 
 同时也要诚实说明不足：系统为单机单用户，无账号与权限；增量更新需要用户主动触发（命令行或漏洞库页），没有后台定时任务与通知；本地不保留原始 OSV JSON、也不做额外压缩，将来 schema 变更或文件损坏需通过 `index update --force` 重新下载生成，旧 v2 文件也会被当作未准备并全量重建；Maven 仅解析直接依赖，`${prop}`、parent、dependencyManagement 为尽力解析，不处理外部 BOM import 与传递依赖；Go 不执行 `replace`，也不做完整 MVS 求解；各生态只接受其锁文件/清单中可确定的精确版本，PyPI 侧不做范围解析；报告汇总只统计当前筛选结果；界面自动化测试集中在原生 UI，Windows 以外的桌面平台未实机验证。
 

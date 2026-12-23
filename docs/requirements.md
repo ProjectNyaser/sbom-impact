@@ -43,7 +43,7 @@ MVP 阶段不做账号与权限，两类角色共用同一套桌面界面。
 
 | 编号 | 模块 | 功能描述 | 优先级 |
 | --- | --- | --- | --- |
-| F1 | 项目接入与 SBOM 生成 | 添加本地项目目录并从注册表选择生态（npm / pip / Maven / Go / crates.io / RubyGems / Packagist / NuGet 等），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | P0 |
+| F1 | 项目接入与 SBOM 生成 | 添加本地项目目录：可选文件夹或输入路径，自动识别生态（锁文件优先于清单文件，可手动覆盖），从注册表选择生态（内置 16 个生态），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | P0 |
 | F2 | 漏洞匹配与影响面分析 | 用每个生态一个本地 OSV SQLite 文件匹配 SBOM 中的组件与版本，按项目、组件、漏洞三级聚合影响面 | P0 |
 | F3 | 影响面报告与升级建议 | 桌面界面展示受影响项目、组件当前版本、修复版本与升级优先级，支持筛选、历史记录与漏洞库更新管理 | P0 |
 
@@ -57,7 +57,7 @@ MVP 阶段不做账号与权限，两类角色共用同一套桌面界面。
 ```mermaid
 flowchart TD
     A[启动桌面应用] --> B[项目列表]
-    B -->|添加项目| C[填写本地项目路径与生态 npm 或 pip]
+    B -->|添加项目| C[选择项目文件夹或输入路径，自动识别生态并可手动覆盖]
     C --> D[点击扫描]
     D --> E[解析依赖声明文件]
     E --> F[生成 CycloneDX 格式 SBOM]
@@ -109,6 +109,7 @@ flowchart TD
 | 漏洞数据 | 每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，`meta + records + vulns`，`format_version=3`，不存原始 JSON）；`index update` 默认把 `modified_id.csv` 插入临时表与 `records` 集合同构对比，流式增量（水位线取 `MAX(records.modified)`），满 7 天或全量选项做完整 CSV diff；withdrawn 记录写入 `records` 但不生成 `vulns` 行；旧 v2 文件按版本不匹配当作未准备并重建 |
 | 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
 | 项目去重 | 同一本地路径只保存一个项目 |
+| 生态自动识别 | 目录探测只检查项目根目录及 workflow 子路径：先锁文件后清单文件，各层按固定生态/文件顺序命中即停（完整顺序见 README 与 `internal/ecosystem/detect.go`）；识别成功切换生态下拉并提示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径再次变化时重新识别 |
 | 严重级别 | 取 OSV 记录中的 severity / CVSS，缺失标「未知」 |
 | 升级建议 | 取 OSV affected ranges 中高于当前版本的已修复版本 |
 
