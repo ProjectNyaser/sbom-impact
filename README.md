@@ -90,7 +90,7 @@ pnpm dev
 `desktop/` 是同一套 API 与前端界面的纯 Go 桌面壳：不监听任何端口，前端走 MyGO 的 `mygo` 方案，`/api/v1` 挂在 `api` 方案上（`protocol.HandleFunc("api", ...)`）。窗口加载嵌入的前端，退出即结束进程。
 
 - 默认窗口：webview 模式（嵌入 Vue 前端）。
-- `--native`：MyGO 原生 UI（`ui` 包直接绘制，不启动 webview），包含项目列表、影响面报告、快照历史三个页面，功能对齐 webview 版。
+- `--native`：MyGO 原生 UI（`ui` 包直接绘制，不启动 webview），包含项目列表、影响面报告、快照历史三个页面，功能与文案对齐 webview 版；三个列表均用 `ui.List` 虚拟化，文本筛选 300ms 防抖（项目/严重级别立即生效），扫描在后台 goroutine 执行、按钮显示「扫描中…」并禁用，切页或关窗时丢弃未完成的回调。
 - `index` 子命令：把本地 OSV 快照编译成紧凑 SQLite 索引（与 Python 的 `build_osv_index.py` 产出一致）；也可单独构建 `desktop/cmd/osvindex`。
 
 依赖：Go 1.27+（`E:\Dev\go\bin`）、pnpm。数据与 Python 版共用：默认读仓库根目录 `data/` 下的 SQLite 数据库与 OSV 索引。

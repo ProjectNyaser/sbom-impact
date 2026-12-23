@@ -28,7 +28,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `internal/api/` 路由层（与 FastAPI 相同的 7 个接口与返回约定）
 - `internal/service/` 项目添加/扫描/删除，API 与原生 UI 共用
 - `internal/sbom/`、`internal/osv/`、`internal/report/` 逻辑层（含 `osv.BuildIndex` 索引构建）
-- `internal/nativeui/` MyGO 原生 UI 三个页面（项目、影响面报告、快照历史）
+- `internal/nativeui/` MyGO 原生 UI 三个页面（项目、影响面报告、快照历史）；项目/漏洞/快照列表用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描异步执行并在切页/关窗时丢弃回调
 - `internal/osvindex/`、`cmd/osvindex/` 索引构建 CLI（与 exe 的 `index` 子命令等价）
 - `internal/store/` 数据层（modernc.org/sqlite）
 - `internal/web/` 嵌入 `frontend/dist`（由 `scripts/build.ps1` 复制到 `internal/web/static/`）
