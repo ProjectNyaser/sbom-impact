@@ -100,10 +100,11 @@ go test ./...
 
 ### index update 同步策略
 
-- **单文件 schema（`format_version=2`）**：`meta(key, value)`、`records(id, modified, raw)`（原始 OSV JSON 字节）、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`。不存在独立的快照目录或索引目录。
-- **首次 / `--force` / `--full`**：先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个解压解析，在同一事务写 `records + vulns + meta`（`all.zip` 内所有记录都进 `records`，withdrawn 记录只写 `records`、不生成 `vulns` 行），最后原子替换目标 SQLite。
+- **单文件 schema（`format_version=3`）**：`meta(key, value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`。不保存原始 OSV JSON，也不做额外压缩；不再存在独立快照目录、索引目录或 raw 表。
+- **首次 / `--force` / `--full`**：先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个解压解析，在同一事务写 `records + vulns + meta`（`all.zip` 内所有记录都进 `records`，withdrawn 记录只写 `records`、不生成 `vulns` 行），最后做 `VACUUM` 并原子替换目标 SQLite。
 - **集合同构的 CSV 对比**：`modified_id.csv` 的行就是 `records(id, modified)` 的投影，先插入临时表 `incoming`。轻量增量流式读取 CSV，遇到时间严格小于当前水位线（直接 `SELECT MAX(modified) FROM records`，不另存 `meta.watermark`）就停止并关闭响应；完整 diff（距上次 `full_diff_at` 满 7 天或 `--full-diff`）读取整份 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID 并拉取单条 `<ID>.json`，事务内 upsert `records` 并按 `osv_id` 删旧插新 `vulns`；完整 diff 额外删除 `records` 中有而 `incoming` 中没有的条目及其 `vulns` 行。
 - **withdrawn**：非空 `withdrawn` 记录仍保存在 `records`，但 `vulns` 不保留其行，因此全量对比不会把它当作新条目反复拉取，也不会参与匹配。
+- **重建代价**：本地不留原始 JSON；将来 schema 变更需要重建时，通过 `index update --force` 重新下载 `all.zip` 生成新文件。旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
 - **输出**：增量输出 `incremental: added N, updated M, removed K in X s`；全量对比输出 `full_diff: ...`；首次输出 `full: N records ...`。
 - `--ecosystem` 默认 `all`（全部 16 个内置生态），支持逗号分隔 id；`--data-dir` 可指定数据目录。
 

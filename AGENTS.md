@@ -11,7 +11,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 主线：纯 Go + MyGO 桌面应用（`github.com/egoist/mygo`，无 cgo），位于 `desktop/`；默认原生 UI，`--webview` 可选 WebView 承载早期 Vue 前端；不监听端口（`mygo` 方案托管前端，`api` 方案托管 `/api/v1`）
 - 生态：`desktop/internal/ecosystem/` 组件注册表（`Register / Get / All`，All 按 id 排序）；`Ecosystem` 接口含 `ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`；批量新增生态必须通过注册表，不写死字符串
 - 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 在 `store.Open` 中自动迁移为无 CHECK（校验在 service/API 用注册表）
-- 漏洞数据：每个生态一个本地 OSV SQLite 文件 `data/osv/<id>.sqlite`（`meta + records + vulns`，`format_version=2`）；无独立快照目录或索引目录
+- 漏洞数据：每个生态一个本地 OSV SQLite 文件 `data/osv/<id>.sqlite`（`meta + records + vulns`，`format_version=3`，不存原始 JSON）；无独立快照目录、索引目录或 raw 表
 - 早期版本：`backend/`（Python FastAPI 参考实现）与 `frontend/`（Vue 3 + Vite 前端），保留但不再是主线；`--webview` 模式复用后者与 `/api/v1` 契约
 - 需求与设计文档：`docs/requirements.md`、`docs/design.md`
 - 论文：`paper/paper.md`（纯 Markdown）
@@ -63,9 +63,9 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
   - `projects`：id, name, path（唯一）, ecosystem（注册表 id，如 npm / pypi / maven / go / crates.io / rubygems / packagist / nuget / ...）, created_at
   - `snapshots`：id, project_id, scanned_at, status（success / failed）, component_count, components_json, error
   - `vulnerability_hits`：id, snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url
-- OSV 数据 schema（`data/osv/<id>.sqlite`，`format_version=2`）：`meta(key,value)`、`records(id, modified, raw)`、`vulns(pkg, osv_id, entry)`、索引 `idx_vulns_osv_id`
+- OSV 数据 schema（`data/osv/<id>.sqlite`，`format_version=3`）：`meta(key,value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)`、索引 `idx_vulns_osv_id`
   - `meta`：`format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`（水位线由 `MAX(records.modified)` 派生，不存入 meta）
-  - `records.raw`：原始 OSV JSON 字节；withdrawn 记录仍写入 `records`，但不生成 `vulns` 行、不参与匹配
+  - `records` 只做同步状态（id + modified），不存原始 JSON；withdrawn 记录仍写入 `records`，但不生成 `vulns` 行、不参与匹配；将来 schema 变更重建靠 `index update --force` 重下，旧 v2 文件按版本不匹配当作未准备并触发全量重建
   - `vulns.entry` 紧凑 JSON：`s/sev/u/r/v`
   - CSV 同步：`modified_id.csv` 先插入临时表 `incoming(id, modified)`，再与 `records` 做集合差（轻量只读水位线以上，完整 diff 额外删除远端已无的 ID）
 - 现有兼容值：`npm` / `pypi` 的 projects.ecosystem 存储值、索引文件名 `npm.sqlite` / `pypi.sqlite` 与 API/DB 契约不变

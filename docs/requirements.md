@@ -106,7 +106,7 @@ flowchart TD
 | 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`uv.lock`、`pyproject.toml`；Maven：`pom.xml`（仅直接依赖，尽力解析属性/parent/dependencyManagement，不做传递依赖与 BOM import）；Go：`go.mod` require（含 indirect，不执行 replace）；crates.io：`Cargo.lock`；RubyGems：`Gemfile.lock` GEM specs；Packagist：`composer.lock`（packages + packages-dev）；NuGet：`packages.lock.json` / `packages.config`；Hex：`mix.lock`；Pub：`pubspec.lock`；SwiftURL：`Package.resolved`；GitHub Actions：`.github/workflows/*.yml|yaml` 的 `uses`；CRAN：`renv.lock`；Hackage：`cabal.project.freeze`；opam：`opam.locked` / `*.opam.locked` / `opam.lock`；Julia：`Manifest.toml` |
 | 版本匹配 | 只按 lockfile 中的精确版本匹配，不猜范围版本 |
 | 生态标识 | 使用生态注册表 id 与 OSV 生态名：`npm`、`PyPI`、`Maven`、`Go`、`crates.io`、`RubyGems`、`Packagist`（匹配带源前缀 `Packagist:*`）、`NuGet`、`Hex`、`Pub`、`SwiftURL`、`GitHub Actions`、`CRAN`、`Hackage`、`opam`、`Julia` |
-| 漏洞数据 | 每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，`meta + records + vulns`，`format_version=2`）；`index update` 默认把 `modified_id.csv` 插入临时表与 `records` 集合同构对比，流式增量（水位线取 `MAX(records.modified)`），满 7 天或全量选项做完整 CSV diff；withdrawn 记录写入 `records` 但不生成 `vulns` 行 |
+| 漏洞数据 | 每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，`meta + records + vulns`，`format_version=3`，不存原始 JSON）；`index update` 默认把 `modified_id.csv` 插入临时表与 `records` 集合同构对比，流式增量（水位线取 `MAX(records.modified)`），满 7 天或全量选项做完整 CSV diff；withdrawn 记录写入 `records` 但不生成 `vulns` 行；旧 v2 文件按版本不匹配当作未准备并重建 |
 | 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
 | 项目去重 | 同一本地路径只保存一个项目 |
 | 严重级别 | 取 OSV 记录中的 severity / CVSS，缺失标「未知」 |
@@ -116,7 +116,7 @@ flowchart TD
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
-| OSV 数据体积大 | 本地存储与加载慢 | 每个生态一个 SQLite 单文件，原始记录与匹配行同库；增量只拉 CSV 头部与变动条目，不重复下载全量 |
+| OSV 数据体积大 | 本地存储与加载慢 | 每个生态一个 SQLite 文件，只存 `records(id, modified)` 状态与紧凑 `vulns` 行，不存原始 JSON、不做额外压缩（npm 实测约 69.5 MiB、PyPI 约 34.1 MiB）；增量只拉 CSV 头部与变动条目 |
 | pnpm-lock.yaml 格式版本差异 | 解析失败 | 支持 lockfileVersion 6 / 9 的常见格式，解析失败给明确错误 |
 | requirements.txt 未锁精确版本 | 无法精确匹配 | 提示用户先锁定版本（pip freeze / pip-compile），MVP 不做依赖解析 |
 | 漏洞记录缺 CVSS | 无法排序 | 标「未知」，不影响展示 |

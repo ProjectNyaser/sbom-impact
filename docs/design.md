@@ -23,7 +23,7 @@ flowchart LR
 
 - 桌面端：纯 Go + MyGO 单进程应用，无 cgo。默认用 MyGO 原生 UI 直接绘制四个页面（项目、影响面报告、快照历史、漏洞库）；`--webview` 可选嵌入早期 Vue 前端，走 MyGO 的 `mygo` 与 `api` 自定义协议，不监听端口。
 - 服务层与逻辑层：原生 UI 与接口层共用 `internal/service`，项目添加、扫描、删除和报告查询对两种界面行为一致；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
-- 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，同时存原始记录与匹配用漏洞行），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
+- 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，只存同步状态 `records` 与匹配用 `vulns`，不存原始 JSON），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
 - 不依赖外部服务，扫描与查看报告全程离线。
 
 ## 2. 模块划分
@@ -60,7 +60,7 @@ flowchart LR
 | ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；16 个生态解析器（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia）；名称归一化、版本比较、PURL |
 | sbom | `desktop/internal/sbom/sbom.go` | 调用注册表生态组件的 `Parse` 并转换为 CycloneDX components |
 | osv | `desktop/internal/osv/osv.go` | 读取该生态本地 OSV SQLite 文件 `vulns` 表，按生态与包名查询，按版本范围判断是否命中；withdrawn 记录无 `vulns` 行，不参与匹配 |
-| osv schema | `desktop/internal/osv/index.go` | 单文件 schema（`meta` + `records` + `vulns`，`format_version=2`）与 OSV 记录到索引行的转换 |
+| osv schema | `desktop/internal/osv/index.go` | 单文件 schema（`meta` + `records` + `vulns`，`format_version=3`，不存原始 JSON）与 OSV 记录到索引行的转换 |
 | osv fetch/update | `desktop/internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全校验、不落盘解压）；把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 做集合同构对比；流式轻量增量、7 天全量 diff、`--force` 全量单事务写入 |
 | severity | `desktop/internal/osv/severity.go` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
 | report | `desktop/internal/report/report.go` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
@@ -146,16 +146,16 @@ erDiagram
 
 ### 3.3 OSV 单文件数据库（`data/osv/<id>.sqlite`）
 
-该文件不属于业务库三张表，每个生态独立一份，`format_version=2`：
+该文件不属于业务库三张表，每个生态独立一份，`format_version=3`：
 
 | 对象 | 结构 | 说明 |
 | --- | --- | --- |
 | `meta` | `key TEXT PRIMARY KEY, value TEXT` | `format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`；水位线由 `MAX(records.modified)` 派生，不存入 meta |
-| `records` | `id TEXT PRIMARY KEY, modified TEXT NOT NULL, raw BLOB NOT NULL` | 原始 OSV JSON 字节与 modified 时间；与 `modified_id.csv` 同构；withdrawn 记录也写入，但不生成 `vulns` 行 |
+| `records` | `id TEXT PRIMARY KEY, modified TEXT NOT NULL` | 只做同步状态；与 `modified_id.csv` 同构；withdrawn 记录也写入，但不生成 `vulns` 行；不存原始 JSON |
 | `vulns` | `pkg, osv_id, entry`（主键 `pkg, osv_id`） | `entry` 为紧凑 JSON（`s/sev/u/r/v`）；仅 non-withdrawn 记录生成 |
 | 索引 | `idx_vulns_osv_id ON vulns(osv_id)` | 增量/全量 diff 按 osv_id 删旧行插新行 |
 
-同步策略：首次或 `--force` 下载完整 CSV 与 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta` 并原子替换文件。之后每次将 `modified_id.csv` 行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。
+同步策略：首次或 `--force` 下载完整 CSV 与 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta`，随后 `VACUUM` 并原子替换文件。之后每次将 `modified_id.csv` 行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。本地不保留原始 JSON，schema 变更需重建时用 `index update --force` 重新下载；旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
 
 ## 4. 核心 API 接口设计
 

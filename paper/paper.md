@@ -83,7 +83,7 @@ flowchart TD
 - **开发语言**：Go 1.27+（纯 Go，无 cgo）
 - **生态组件**：`desktop/internal/ecosystem/` 注册表，内置 16 个 OSV 包管理生态的解析、归一化、版本比较与 PURL
 - **数据库**：SQLite（`modernc.org/sqlite`，纯 Go 驱动）
-- **漏洞数据**：不随分发包携带；运行期通过 `index update` 从 OSV 官方数据源按生态更新，每个生态一个 SQLite 文件（`data/osv/<id>.sqlite`），同时保存原始记录与匹配用漏洞行
+- **漏洞数据**：不随分发包携带；运行期通过 `index update` 从 OSV 官方数据源按生态更新，每个生态一个 SQLite 文件（`data/osv/<id>.sqlite`），只保存同步状态 `records` 与紧凑漏洞行 `vulns`，不保留原始 JSON、不做额外压缩
 
 ```mermaid
 flowchart TB
@@ -148,7 +148,7 @@ flowchart TB
 | `fixed_version` | TEXT | 否 | 修复版本，没有则为 NULL |
 | `osv_url` | TEXT | 否 | 漏洞详情链接 |
 
-**OSV 单文件数据库（每生态一份 `data/osv/<id>.sqlite`，`format_version=2`）**：`meta`（`format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`；水位线由 `MAX(records.modified)` 派生）、`records(id, modified, raw)`（原始 OSV JSON 字节与修改时间，与 `modified_id.csv` 同构）、`vulns(pkg, osv_id, entry)` 以及索引 `idx_vulns_osv_id`。其中 `vulns` 保存按包名聚合的漏洞范围 JSON；`withdrawn` 记录仍写入 `records` 以保持全量对比稳定，但不生成 `vulns` 行、不参与匹配。
+**OSV 单文件数据库（每生态一份 `data/osv/<id>.sqlite`，`format_version=3`）**：`meta`（`format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`；水位线由 `MAX(records.modified)` 派生）、`records(id, modified)`（只做同步状态，与 `modified_id.csv` 同构）、`vulns(pkg, osv_id, entry)` 以及索引 `idx_vulns_osv_id`。其中 `vulns` 保存按包名聚合的漏洞范围 JSON；`withdrawn` 记录仍写入 `records` 以保持全量对比稳定，但不生成 `vulns` 行、不参与匹配。不再保存原始 OSV JSON，也不做压缩；将来 schema 变更或文件损坏需重建时，通过 `index update --force` 重新下载生成。旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
 
 ## 4.4 核心接口设计
 
@@ -241,7 +241,7 @@ WebView 模式经 MyGO 的 `api` 自定义协议提供以下接口（路径前�
 
 **实现说明**：`ScanProject` 的输入是项目 id，开头调用 `st.GetProject` 取项目，不存在时返回「项目不存在」。首先调用 `sbom.ParseComponents`，由 `ecosystem.Get(project.Ecosystem)` 取出该生态组件，调用其 `Parse` 解析项目目录下的 lockfile 或清单生成组件列表（npm 支持 `package-lock.json` 与 `pnpm-lock.yaml`，pip 支持 `requirements.txt`、`uv.lock` 与 `pyproject.toml` 中的精确固定版本，其余生态的入口文件见 4.2 与 README）。解析失败时不抛 500 或中断界面，而是写入一条 `status=failed` 的快照并返回可读的 `error`（例如 OptioBackend 的「requirements.txt 中没有 name==version 精确固定的依赖」），页面据此展示失败原因。解析成功后检查该生态的本地 OSV 数据是否可用：可用时调用 `osv.MatchComponents` 查询该生态单文件 SQLite 的 `vulns` 表，按包名与由该生态组件提供的比较器（semver / PEP 440 / ComparableVersion 等）匹配版本范围，得到命中列表与最小修复版本；不可用时命中为空，并在 `warning` 中写入 `MissingOSVWarning` 提示到「漏洞库」页一键更新或运行 `index update`。随后把组件列表 `json.Marshal` 后写入 `snapshots.components_json`，把每条命中转换为 `store.HitInput`，通过 `st.AddHits(snapshot.ID, hitInputs)` 关联到本次快照，最后返回快照 id、状态、组件数、命中数与警告。整个流程只读本地文件与 SQLite，不访问外网；原生 UI 在后台 goroutine 调用它，完成后回到主线程更新界面，切页或关窗时丢弃回调。
 
-漏洞数据的下载与同步在 `internal/osv/fetch.go`、`index.go`、`update.go`：每个生态只有一个 `format_version=2` 的 SQLite 文件，包含 `meta(key,value)`、`records(id, modified, raw)`、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`。首次或 `--force` 时，`UpdateEcosystem` 先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个校验并解析，在同一个事务里写入所有 `records`、non-withdrawn 的 `vulns` 行与 `meta`，withdrawn 记录仍写 `records` 但不生成 `vulns`。之后每次把 CSV 行插入临时表 `incoming(id, modified)`：轻量增量流式读取，遇到时间严格小于 `SELECT MAX(modified) FROM records` 就停止并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两条路径之后共用同一段差异逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉取单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除远端已无的 `records` 及对应 `vulns` 行。`internal/ecosystem` 的注册表让这些流程按 id 遍历生态，不写死 npm / PyPI。
+漏洞数据的下载与同步在 `internal/osv/fetch.go`、`index.go`、`update.go`：每个生态只有一个 `format_version=3` 的 SQLite 文件，包含 `meta(key,value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`，不保存原始 JSON。首次或 `--force` 时，`UpdateEcosystem` 先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个校验并解析，在同一个事务里写入所有 `records`、non-withdrawn 的 `vulns` 行与 `meta`，随后 `VACUUM` 并原子替换；withdrawn 记录仍写 `records` 但不生成 `vulns`。之后每次把 CSV 行插入临时表 `incoming(id, modified)`：轻量增量流式读取，遇到时间严格小于 `SELECT MAX(modified) FROM records` 就停止并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两条路径之后共用同一段差异逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉取单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除远端已无的 `records` 及对应 `vulns` 行。`internal/ecosystem` 的注册表让这些流程按 id 遍历生态，不写死 npm / PyPI。
 
 ---
 
@@ -252,7 +252,7 @@ WebView 模式经 MyGO 的 `api` 自定义协议提供以下接口（路径前�
 - **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；`desktop/scripts/build.ps1` 为 PowerShell 脚本
 - **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go、Node.js 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（执行 `build.ps1`，会重建嵌入的前端资源并编译 exe）需要 Go 1.27 及以上（实测 1.27.5）、Node.js 20+ 与 pnpm
 - **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
-- **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新，每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（原始记录与匹配用漏洞行同库），扫描时不联网
+- **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新，每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
 - **图形环境**：默认原生 UI 由 MyGO 直接绘制，不依赖浏览器或 WebView；`--webview` 模式在 Windows 上依赖系统 WebView2 Runtime
 
 ## 6.2 安装与启动步骤
@@ -312,18 +312,18 @@ desktop\dist\sbom-impact.exe --webview
 截至实训结束，MVP 的三项核心功能全部落地并跑通「接入项目 → 生成 SBOM 并匹配漏洞 → 查看影响面与升级建议」闭环：
 
 - **F1 项目接入与 SBOM 生成**：支持添加本地项目目录（解析为绝对路径并按路径去重），新增 `internal/ecosystem` 注册表与 16 个内置生态组件：npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia；各组件负责解析 lockfile 或清单（如 `pom.xml`、`go.mod`、`Cargo.lock`、`Gemfile.lock`、`composer.lock`、`packages.lock.json` / `packages.config`、`mix.lock`、`pubspec.lock`、`Package.resolved`、workflow 的 `uses:`、`renv.lock`、`cabal.project.freeze`、opam 锁定文件、`Manifest.toml`，npm 与 pip 兼容原有格式），生成 CycloneDX components 存入快照；解析失败写入 failed 快照并保留可读原因。
-- **F2 漏洞匹配与影响面分析**：按生态从 OSV 官方数据源更新（`index update`），每个生态写入一个 `format_version=2` 的 SQLite 单文件（`records + vulns + meta`），首次或 `--force` 下载 `all.zip` 并在同一事务写入全部 `records` 与 non-withdrawn 的 `vulns` 行；之后把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 集合同构对比，水位线取 `MAX(records.modified)`，轻量增量流式早停，满 7 天或 `--full-diff` 做完整 diff 并清理远端删除条目；withdrawn 记录保留在 `records` 但不生成 `vulns` 行。匹配按注册表 `OSVName` 与 `MatchOSV` 查询 `vulns`（Packagist 接受带源前缀），按包名与该生态版本比较器（semver、PEP 440、Maven ComparableVersion、RubyGems、NuGet 等）匹配版本范围，给出最小修复版本；严重级别优先取 OSV 的 database_specific，其次由 CVSS 向量计算；同一漏洞按项目、组件、漏洞三级聚合。
+- **F2 漏洞匹配与影响面分析**：按生态从 OSV 官方数据源更新（`index update`），每个生态写入一个 `format_version=3` 的 SQLite 单文件（`meta + records + vulns`，不存原始 JSON），首次或 `--force` 下载 `all.zip` 并在同一事务写入全部 `records`、non-withdrawn 的 `vulns` 行与 `meta`（随后 `VACUUM`）；之后把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 集合同构对比，水位线取 `MAX(records.modified)`，轻量增量流式早停，满 7 天或 `--full-diff` 做完整 diff 并清理远端删除条目；withdrawn 记录保留在 `records` 但不生成 `vulns` 行。匹配按注册表 `OSVName` 与 `MatchOSV` 查询 `vulns`（Packagist 接受带源前缀），按包名与该生态版本比较器（semver、PEP 440、Maven ComparableVersion、RubyGems、NuGet 等）匹配版本范围，给出最小修复版本；严重级别优先取 OSV 的 database_specific，其次由 CVSS 向量计算；同一漏洞按项目、组件、漏洞三级聚合。
 - **F3 影响面报告与升级建议**：桌面界面默认原生 UI、`--webview` 可选；原生 UI 四个页签（项目、影响面报告、快照历史、漏洞库），报告支持按项目、严重级别、漏洞 ID、组件名组合筛选（文本 300ms 防抖），漏洞详情原位展开，快照历史支持「全部项目」汇总与按项目回看；项目、漏洞、快照三类列表虚拟化，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调；漏洞库页展示 16 个生态的就绪/未准备状态、记录数与文件大小，支持单行更新、一键更新与刷新状态，任务中禁用按钮并显示进度与错误；SQLite 持久化，重新打开应用数据仍在。
-- **真实数据验证**：单文件版实测下载并写入 npm（234,833 条记录，234,846 条目，553.8 MB，全量 35.2 秒）、PyPI（27,437 条记录，27,893 条目，135.1 MB，全量 12.2 秒；随后无变动轻量增量 0.6 秒）与 crates.io（3,362 条记录，3,800 条目，11.4 MB，全量 4.3 秒）；对 Files2Picture（npm，143 个组件）扫描命中 25 条漏洞（高危 14、中危 9、低危 2；旧快照四次为 24 条，与早期参考实现逐字段一致，OSV 更新后新增一条）；对 OptioBackend（pip）扫描时因 requirements.txt 未锁定精确版本返回失败与明确提示；多生态项目实测：optio-server（Maven，4 组件 0 命中）、bookshop（Maven，6 组件 1 命中）、RoboCopyGUI（crates.io，434 组件 16 命中）、ntqq-signsrv（crates.io，81 组件 4 命中）、sbom-impact desktop（Go，26 组件 3 命中）。
-- **质量保障**：Go 侧 88 个测试函数覆盖 16 个生态的解析/归一化/版本边界、CVSS 分级、单文件全量写入、集合同构增量与完整 diff、withdrawn 存储与过滤、7 个接口与原生 UI 交互（`ui.NewTester` 覆盖添加→扫描→报告筛选→展开详情→快照→删除、全部项目快照汇总，以及列表虚拟化、300ms 防抖、异步扫描取消、漏洞库状态与更新进度）；`go vet` 与 `gofmt` 无告警；两种窗口模式均实机走查通过。
+- **真实数据验证**：不存 raw 的 v3 单文件实测 npm（234,833 条记录，234,846 条目，69.5 MB / 72,900,608 字节，全量 26.8 秒）、PyPI（27,437 条记录，27,893 条目，34.1 MB / 35,753,984 字节，全量 6.6 秒；随后无变动轻量增量 0.6 秒），相比 v2（553.8 MB / 135.1 MB）显著缩小；另实测 Maven（7,391 条记录，15.8 MB，6.3 秒）、Go（10,291 条记录，13,089 条目，5.2 MB，4.5 秒）、crates.io（3,363 条记录，3,801 条目，1.3 MB，2.9 秒）；对 Files2Picture（npm，143 个组件）扫描命中 25 条漏洞（高危 14、中危 9、低危 2；旧快照四次为 24 条，与早期参考实现逐字段一致，OSV 更新后新增一条）；对 OptioBackend（pip）扫描时因 requirements.txt 未锁定精确版本返回失败与明确提示；多生态项目实测：optio-server（Maven，4 组件 0 命中）、bookshop（Maven，6 组件 1 命中）、RoboCopyGUI（crates.io，434 组件 16 命中）、ntqq-signsrv（crates.io，81 组件 4 命中）、sbom-impact desktop（Go，26 组件 3 命中）。
+- **质量保障**：Go 侧 89 个测试函数覆盖 16 个生态的解析/归一化/版本边界、CVSS 分级、v3 单文件全量写入、集合同构增量与完整 diff、withdrawn 存储与过滤、v2 旧文件未准备与全量重建、7 个接口与原生 UI 交互（`ui.NewTester` 覆盖添加→扫描→报告筛选→展开详情→快照→删除、全部项目快照汇总，以及列表虚拟化、300ms 防抖、异步扫描取消、漏洞库状态与更新进度）；`go vet` 与 `gofmt` 无告警；两种窗口模式均实机走查通过。
 
-同时也要诚实说明不足：系统为单机单用户，无账号与权限；增量更新需要用户主动触发（命令行或漏洞库页），没有后台定时任务与通知；单文件同时保存原始记录，npm 约 554 MB、PyPI 约 135 MB，比纯匹配行索引更大；Maven 仅解析直接依赖，`${prop}`、parent、dependencyManagement 为尽力解析，不处理外部 BOM import 与传递依赖；Go 不执行 `replace`，也不做完整 MVS 求解；各生态只接受其锁文件/清单中可确定的精确版本，PyPI 侧不做范围解析；报告汇总只统计当前筛选结果；界面自动化测试集中在原生 UI，Windows 以外的桌面平台未实机验证。
+同时也要诚实说明不足：系统为单机单用户，无账号与权限；增量更新需要用户主动触发（命令行或漏洞库页），没有后台定时任务与通知；本地不保留原始 OSV JSON、也不做额外压缩，将来 schema 变更或文件损坏需通过 `index update --force` 重新下载生成，旧 v2 文件也会被当作未准备并全量重建；Maven 仅解析直接依赖，`${prop}`、parent、dependencyManagement 为尽力解析，不处理外部 BOM import 与传递依赖；Go 不执行 `replace`，也不做完整 MVS 求解；各生态只接受其锁文件/清单中可确定的精确版本，PyPI 侧不做范围解析；报告汇总只统计当前筛选结果；界面自动化测试集中在原生 UI，Windows 以外的桌面平台未实机验证。
 
 ## 7.2 后续改进方向（向完整版毕业设计演进）
 
 结合开发中实际踩到的坑，后续可以从以下方向扩展：
 
-1. **OSV 数据规模与增量更新**：单文件版实测 npm 234,833 条记录 / 553.8 MB、PyPI 27,437 条记录 / 135.1 MB；首次更新耗时 35.2 秒与 12.2 秒，之后无变动的轻量增量 0.6 秒。后续可把增量更新做成后台定时任务并提示有漏洞新增，并在保留 `records` 作为同步依据的前提下研究原数据压缩（不改变同步语义）。
+1. **OSV 数据规模与增量更新**：不存 raw 的 v3 单文件实测 npm 234,833 条记录 / 69.5 MB、PyPI 27,437 条记录 / 34.1 MB，相比 v2 的 553.8 MB / 135.1 MB 显著下降；首次更新耗时 26.8 秒与 6.6 秒，之后无变动的轻量增量 0.6 秒。本地不留原始 JSON，schema 变更重建依赖 `index update --force` 重新下载；后续可把增量更新做成后台定时任务并提示有漏洞新增。
 2. **依赖解析深度**：`requirements.txt` 未锁定版本时当前直接报错并提示先 `pip freeze` / `pip-compile`；Maven 未解析传递依赖与 BOM import，Go 未执行 `replace`，GitHub Actions 仅提取 workflow 的 `uses:` 引用。后续可接入本地解析器（如 uv / pip-tools、Maven 依赖树）在离线条件下生成完整锁定版本后再匹配。
 3. **开发与交付流程**：开发中发现本地 Git 提交通道对尚未推送到远端的分支会报 Branch not found，因此本地 worktree 分支改用带签名的本地提交、合并时再 cherry-pick 回 main，保留了按天小步提交的历史。
 4. **功能扩展**：账号体系与基础权限、定时扫描与告警推送、报告导出（CSV / PDF）、运行时可达性分析、自动生成修复 PR、OSV 之外的非包管理生态与私有源、原生 UI 的任务队列与取消落库、跨平台打包。
