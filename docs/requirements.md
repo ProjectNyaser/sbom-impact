@@ -116,7 +116,7 @@ flowchart TD
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
-| OSV 快照体积大 | 本地存储与加载慢 | 只保留 npm 与 PyPI 两个生态的快照，并编译为紧凑 SQLite 索引（按包名查询，实测 npm 约 45 MB、PyPI 约 32 MB） |
+| OSV 快照体积大 | 本地存储与加载慢 | 运行期按需拉取全部内置生态的快照，每个生态编译为独立的紧凑 SQLite 索引（按包名查询，实测 npm 约 70 MB、PyPI 约 34 MB，含 file_state 与 osv_id 索引）；之后用 modified_id.csv 做流式增量，定期全量对比 |
 | pnpm-lock.yaml 格式版本差异 | 解析失败 | 支持 lockfileVersion 6 / 9 的常见格式，解析失败给明确错误 |
 | requirements.txt 未锁精确版本 | 无法精确匹配 | 提示用户先锁定版本（pip freeze / pip-compile），MVP 不做依赖解析 |
 | 漏洞记录缺 CVSS | 无法排序 | 标「未知」，不影响展示 |

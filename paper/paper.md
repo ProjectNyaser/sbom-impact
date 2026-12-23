@@ -323,7 +323,7 @@ desktop\dist\sbom-impact.exe --webview
 
 结合开发中实际踩到的坑，后续可以从以下方向扩展：
 
-1. **OSV 数据规模与增量更新**：原始快照包含 23 万余个 npm 记录与 2.7 万余个 PyPI 记录，全量重建索引实测 npm 约 230 秒、PyPI 约 40 秒；现已用按包名聚合的紧凑 SQLite 索引（npm 约 45 MB、PyPI 约 32 MB）与默认轻量增量缓解。后续可把增量更新做成后台定时任务并提示有漏洞新增，完善周期全量 diff 的调度与失败恢复。
+1. **OSV 数据规模与增量更新**：原始快照包含 23 万余个 npm 记录与 2.7 万余个 PyPI 记录，全量重建索引实测 npm 约 510 秒、PyPI 约 51 秒；现已用按包名聚合的紧凑 SQLite 索引（含 file_state，npm 约 70 MB、PyPI 约 34 MB）与默认轻量增量缓解，无变更时 PyPI 增量实测约 0.5 秒。后续可把增量更新做成后台定时任务并提示有漏洞新增，完善周期全量 diff 的调度与失败恢复。
 2. **依赖解析深度**：`requirements.txt` 未锁定版本时当前直接报错并提示先 `pip freeze` / `pip-compile`；Maven 未解析传递依赖与 BOM import，Go 未执行 `replace`，GitHub Actions 仅提取 workflow 的 `uses:` 引用。后续可接入本地解析器（如 uv / pip-tools、Maven 依赖树）在离线条件下生成完整锁定版本后再匹配。
 3. **开发与交付流程**：开发中发现本地 Git 提交通道对尚未推送到远端的分支会报 Branch not found，因此本地 worktree 分支改用带签名的本地提交、合并时再 cherry-pick 回 main，保留了按天小步提交的历史。
 4. **功能扩展**：账号体系与基础权限、定时扫描与告警推送、报告导出（CSV / PDF）、运行时可达性分析、自动生成修复 PR、OSV 之外的非包管理生态与私有源、原生 UI 的任务队列与取消落库、跨平台打包。
