@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -588,11 +587,9 @@ func TestFullUpdateRejectsUnsafeZipAndHTTPErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "unsafe zip entry") {
 			t.Fatalf("entry %q: expected unsafe zip entry error, got %v", entry, err)
 		}
-		if _, statErr := filepath.Glob(filepath.Join(dir, "*.sqlite")); statErr == nil {
-			matches, _ := filepath.Glob(filepath.Join(dir, "*.sqlite"))
-			if len(matches) > 0 {
-				t.Fatalf("entry %q: database should not be written: %v", entry, matches)
-			}
+		matches, _ := filepath.Glob(filepath.Join(dir, "*.sqlite"))
+		if len(matches) > 0 {
+			t.Fatalf("entry %q: database should not be written: %v", entry, matches)
 		}
 	}
 
@@ -633,5 +630,3 @@ func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	return resp, nil
 }
-
-var _ = strconv.Itoa
