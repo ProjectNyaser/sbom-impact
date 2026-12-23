@@ -27,15 +27,20 @@ type App struct {
 
 	tab *ui.Signal[int]
 
-	projects      *ui.Signal[[]store.ProjectSummary]
-	projectsError *ui.Signal[string]
-	formName      *ui.Signal[string]
-	formPath      *ui.Signal[string]
-	formEcosystem *ui.Signal[string]
-	formError     *ui.Signal[string]
-	scanMessages  *ui.Signal[map[int64]string]
-	scanning      *ui.Signal[map[int64]bool]
-	confirmDelete *ui.Signal[int64]
+	projects       *ui.Signal[[]store.ProjectSummary]
+	projectsError  *ui.Signal[string]
+	formName       *ui.Signal[string]
+	formPath       *ui.Signal[string]
+	formEcosystem  *ui.Signal[string]
+	formError      *ui.Signal[string]
+	formDetectHint *ui.Signal[string]
+	pickBusy       *ui.Signal[bool]
+	pickDirFn      func() (string, error)
+	detectFn       func(root string) (id string, evidence string, ok bool)
+	lastDetectPath string
+	scanMessages   *ui.Signal[map[int64]string]
+	scanning       *ui.Signal[map[int64]bool]
+	confirmDelete  *ui.Signal[int64]
 
 	reportSeq       uint64
 	reportData      *ui.Signal[report.Impact]
@@ -71,6 +76,8 @@ func New(st *store.Store) *App {
 		formPath:        ui.NewSignal(""),
 		formEcosystem:   ui.NewSignal("npm"),
 		formError:       ui.NewSignal(""),
+		formDetectHint:  ui.NewSignal(""),
+		pickBusy:        ui.NewSignal(false),
 		scanMessages:    ui.NewSignalFunc(map[int64]string{}, maps.Equal),
 		scanning:        ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
 		confirmDelete:   ui.NewSignal(int64(0)),
@@ -96,6 +103,7 @@ func New(st *store.Store) *App {
 	a.reloadSnapshots()
 	a.initIndexHooks()
 	a.reloadIndex()
+	a.initPickerHooks()
 	a.scanFn = func(id int64) (service.ScanResult, error) {
 		return service.ScanProject(a.st, id)
 	}
@@ -256,6 +264,7 @@ func (a *App) addProject() {
 	a.formError.Set("")
 	a.formName.Set("")
 	a.formPath.Set("")
+	a.formDetectHint.Set("")
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
 	ui.Current().Toast("已添加项目")

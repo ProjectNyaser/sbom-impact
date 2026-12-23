@@ -81,6 +81,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		// Reload on entering the page so scans that finished after a tab switch
 		// show their result.
 		ui.Watch(func() int { return 0 }, func(_, _ int) { a.reloadProjects() })
+		ui.Watch(func() string { return a.formPath.Get() }, func(next, _ string) { a.detectPath(next) })
 
 		ui.Column().Style(s.Gap(2)).Children(func() {
 			ui.Text("项目").Style(s.FontSize(16), s.FontWeight(s.Semibold))
@@ -102,16 +103,30 @@ func (a *App) projectsPane(c *ui.Context) {
 					ui.TextInput(a.formName).Placeholder("留空则取目录名").Label("项目名称").Style(s.Width(180))
 				})
 				field("本地路径", func() {
-					ui.TextInput(a.formPath).
-						Placeholder(`例如 E:\Projects\my-app`).
-						OnSubmit(a.addProject).
-						Label("本地路径").
-						Style(s.Width(340))
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.TextInput(a.formPath).
+							Placeholder(`例如 E:\Projects\my-app`).
+							OnSubmit(a.addProject).
+							Label("本地路径").
+							Style(s.Width(260))
+						ui.Button(func() string {
+							if a.pickBusy.Get() {
+								return "选择中…"
+							}
+							return "选择文件夹…"
+						}).
+							Label("选择文件夹…").
+							Disabled(func() bool { return a.pickBusy.Get() }).
+							OnClick(func() { a.startPickDir(c) })
+					})
 				})
 				field("生态", func() {
 					ui.SelectNamed(a.formEcosystem, ecosystemOptions(), ecosystemDisplayName).Label("生态")
 				})
 				ui.PrimaryButton("添加项目").OnClick(a.addProject)
+			})
+			ui.Show(func() bool { return a.formDetectHint.Get() != "" }, func() {
+				ui.Text(a.formDetectHint).Style(mutedStyle)
 			})
 			ui.Show(func() bool { return a.formError.Get() != "" }, func() {
 				ui.Text(a.formError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
