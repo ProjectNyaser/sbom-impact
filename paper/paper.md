@@ -152,81 +152,146 @@ flowchart TB
 
 # 5. 系统实现
 
-> **写作提示（Day 7 · 12月26日完成）**：结合已经跑通的真实代码来写，截图统一放进 `paper/assets/` 目录，**必须使用相对路径引用**（如 `./assets/01-home.png`），严禁使用本地绝对路径！
-
 ## 5.1 核心界面展示
 
-### （1）系统主界面 / 列表展示
+### （1）系统主界面 / 项目列表
 
-【用 1–2 句话说明这个页面实现了什么功能、能看到哪些真实数据。】
+系统主界面是项目列表页（`/`）。顶部表单填写本地项目路径、生态（npm / pip）与可选名称即可接入项目；下方卡片展示每个项目的名称、路径、生态、最近扫描时间、状态、组件数和漏洞命中数，并提供「扫描」「查看快照」「删除（二次确认）」操作。图中是两条真实数据：Files2Picture（npm）解析出 143 个组件、命中 24 个漏洞，状态为成功；OptioBackend（pip）因 requirements.txt 未锁定精确版本，状态为失败并给出具体原因。
 
 ![系统主界面](./assets/01-home.png)
 
-### （2）核心操作界面（新增 / 修改 / 闭环流程）
+### （2）核心操作界面：影响面报告
 
-【用 1–2 句话说明用户如何操作、提交后数据是否持久化留存。】
+影响面报告页（`/report`）默认汇总各项目最新快照中的漏洞命中。顶部给出受影响项目、受影响组件、漏洞数与严重级别分布，图中共 24 条命中（高危 14、中危 8、低危 2）。筛选栏支持按项目、严重级别、漏洞 ID、组件名组合筛选，结果由服务端返回；列表按严重级别排序，每条显示 OSV ID、摘要、修复版本（没有则显示暂无修复版本）、OSV 详情链接以及受影响的项目、组件与版本。汇总数字随筛选条件变化，页面在数字下方标注了各自口径。
 
-![核心操作界面](./assets/02-demo.png)
+![影响面报告](./assets/02-demo.png)
+
+### （3）漏洞详情展开
+
+点击任意一条漏洞会调用 `GET /api/v1/reports/vulns/{osv_id}`，在列表内展开该漏洞在全部项目最新快照中的受影响项与修复版本。例如 `@vue/server-renderer` 3.5.39 命中 GHSA-g2v6-rqmx-r4w6，页面给出修复版本 3.5.42，可直接作为升级依据。
+
+![漏洞详情展开](./assets/03-report.png)
+
+### （4）快照历史
+
+快照历史页（`/projects/:id/snapshots`）按时间倒序展示单个项目的每次扫描记录，包括扫描时间、状态、组件数、漏洞数与失败原因。每次扫描新增一条快照、旧快照保留，因此可以回看漏洞是新增还是已修复，刷新页面后数据仍然存在。
+
+![快照历史](./assets/04-snapshots.png)
 
 ## 5.2 核心功能代码说明
 
-> **提示**：不要大段粘贴几百行代码，只需贴出最关键的 10–30 行逻辑（如核心接口或数据库操作），并用自己的话解释它是怎么跑的。
+核心闭环由扫描接口 `POST /api/v1/projects/{id}/scan` 串起来，以下为 `backend/app/api/projects.py` 中的实际实现：
 
 ```python
-# 【这里替换为你的核心接口或业务逻辑代码片段】
-# 示例：新增记录并写入数据库
+@router.post("/projects/{project_id}/scan")
+def scan_project(project_id: int):
+    project = models.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    try:
+        components = sbom.parse_components(project["path"], project["ecosystem"])
+    except sbom.SbomError as exc:
+        snapshot = models.create_snapshot(project_id, "failed", [], str(exc))
+        return {
+            "snapshot_id": snapshot["id"],
+            "status": "failed",
+            "component_count": 0,
+            "vuln_count": 0,
+            "error": str(exc),
+            "warning": None,
+        }
+    warning: str | None = None
+    if osv.snapshot_available(project["ecosystem"]):
+        hits = osv.match_components(components)
+    else:
+        hits = []
+        warning = "本地 OSV 快照缺失，请先准备 OSV 快照；本次未执行漏洞匹配"
+    snapshot = models.create_snapshot(project_id, "success", components)
+    models.add_hits(snapshot["id"], hits)
+    return {
+        "snapshot_id": snapshot["id"],
+        "status": "success",
+        "component_count": len(components),
+        "vuln_count": len(hits),
+        "error": None,
+        "warning": warning,
+    }
 ```
 
-**实现说明**：【用自己的话说明这段代码的输入、校验、存库和返回流程。】
+**实现说明**：接口输入是路径参数 `project_id`。先按 id 取项目，不存在返回 404；再调用 `sbom.parse_components` 解析项目目录下的 lockfile 或 requirements.txt 生成组件列表，解析失败（如缺少依赖文件、requirements.txt 没有 `name==version` 精确固定版本）时不抛 500，而是写入一条 `status=failed` 的快照并返回 200 与可读的 `error`，页面据此提示用户。解析成功后检查本地 OSV 快照是否可用：可用时调用 `osv.match_components` 用索引匹配组件版本范围，得到命中列表与最小修复版本；不可用时命中为空并在 `warning` 中提示先准备快照。最后把本次组件列表写入 `snapshots.components_json`、把命中写入 `vulnerability_hits`（通过 `snapshot_id` 关联），返回快照 id、组件数、命中数与警告信息。整个流程同步完成，不依赖外网。
 
 ---
 
 # 6. 部署或运行说明
 
-> **写作提示（Day 7 · 12月26日完成）**：确保别人（或验收时的你）严格按这里写的步骤，能在干净环境下把项目启动起来。
-
 ## 6.1 运行环境要求
 
-- **操作系统**：Windows / macOS / Linux
-- **运行环境**：【例如 Python 3.10+ / Node.js 18+】
-- **数据库**：【例如 SQLite（零配置本地文件）/ MySQL 8.0+】
+- **操作系统**：Windows（PowerShell 7 实测）/ macOS / Linux
+- **运行环境**：Python 3.11 及以上（实测 3.13.14），使用 uv 管理依赖；Node.js 20 及以上（实测 26.15.1），使用 pnpm 12 及以上（实测 12.4.1）
+- **数据库**：SQLite（Python 内置，无需单独安装），数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
+- **漏洞数据**：本地 OSV 快照目录（npm 与 PyPI 两个子目录的 OSV JSON 文件），只读、离线使用；首次运行需执行脚本生成紧凑索引，索引默认写到快照目录同级的 `osv-index/`
+- **浏览器**：支持 ES2020 的现代浏览器（Chrome / Edge / Firefox）
 
 ## 6.2 安装与启动步骤
 
-```bash
-# 1. 克隆仓库
-git clone 【你的仓库地址】
-cd 【你的项目目录】
+以下命令与仓库 README 和 AGENTS.md 保持一致，在仓库根目录执行。先确认 `uv`、`node`、`pnpm` 已在命令行中可用（本机通过环境脚本激活，等价于把它们加入 PATH）。
 
-# 2. 启动后端（按你的实际项目修改）
-cd src/backend
-pip install -r requirements.txt
-uvicorn main:app --reload
+```powershell
+# 1. 克隆仓库并进入项目目录
+git clone https://github.com/ProjectNyaser/sbom-impact.git
+cd sbom-impact
 
-# 3. 启动前端（按你的实际项目修改）
-cd ../frontend
-npm install
-npm run dev
+# 2. 准备本地 OSV 快照（npm 与 PyPI 两个子目录），默认放在仓库根目录的 data/osv-snapshot
+#    如放在其他位置，用环境变量指向它（相对路径按仓库根目录解析）：
+#    $env:OSV_SNAPSHOT_DIR = 'data/osv-snapshot'
+
+# 3. 安装后端依赖并生成 OSV 紧凑索引（一次性，npm 约 4–5 分钟、PyPI 约 30 秒）
+cd backend
+uv sync
+uv run python scripts/build_osv_index.py
+
+# 4. 启动后端（监听 127.0.0.1:8000，保持该终端运行）
+uv run uvicorn app.main:app --reload
+
+# 5. 另开一个终端启动前端（监听 127.0.0.1:5173，/api 代理到 127.0.0.1:8000）
+cd frontend
+pnpm install
+pnpm dev
 ```
+
+补充说明：
+
+- 后端测试：`cd backend && uv run pytest`（44 个用例）；前端生产构建：`cd frontend && pnpm build`。
+- 数据库路径可用环境变量 `DATABASE_URL=sqlite:///...` 覆盖；索引目录可用 `OSV_INDEX_DIR` 或脚本参数 `--index-dir` 覆盖，`--force` 强制重建。
+- 如果 OSV 快照缺失，扫描仍会生成组件快照，但返回 `warning` 提示未做漏洞匹配，页面会以提示条展示。
 
 ## 6.3 访问地址与演示账号
 
-- **前端访问地址**：`http://localhost:5173`（按实际端口修改）
-- **后端接口文档**：`http://localhost:8000/docs`（如有）
-- **演示账号**：【如无登录功能，写“MVP 无需登录，打开即用”；如有则写测试账号与密码】
+- **前端访问地址**：`http://localhost:5173`
+- **后端接口文档**：`http://localhost:8000/docs`（Swagger UI，可直接调试各接口）；健康检查 `http://127.0.0.1:8000/api/v1/health`
+- **演示账号**：MVP 无需登录，打开页面即用；首次使用在项目列表页添加本地项目路径并选择生态，点击「扫描」即可查看影响面报告。
 
 ---
 
 # 7. 总结
 
-> **写作提示（Day 7 · 12月26日完成）**：诚实复盘已完成的内容、使用 AI 开发时遇到的真实坑，以及后续完整版毕业设计的扩展方向。
-
 ## 7.1 MVP 完成情况
 
-截至实训结束，本项目已跑通核心业务闭环，满足毕业设计 MVP 最低要求，具备本地稳定运行和基础数据持久化能力。
+截至实训结束，MVP 的三项核心功能全部落地并跑通「接入项目 → 生成 SBOM 并匹配漏洞 → 查看影响面与升级建议」闭环：
+
+- **F1 项目接入与 SBOM 生成**：支持添加本地项目目录（解析为绝对路径并按路径去重），npm 解析 `package-lock.json`（v1 / v3）与 `pnpm-lock.yaml`（v6 / v9），pip 解析 `requirements.txt`、`uv.lock` 与 `pyproject.toml` 中的精确固定版本，生成 CycloneDX components 存入快照；解析失败写入 failed 快照并保留可读原因。
+- **F2 漏洞匹配与影响面分析**：读取本地 npm 与 PyPI 的 OSV 快照，按包名与版本范围（semver / PEP 440）匹配，给出最小修复版本；严重级别优先取 OSV 的 database_specific，其次由 CVSS 向量计算；同一漏洞按项目、组件、漏洞三级聚合。
+- **F3 影响面报告与升级建议**：报告页支持按项目、严重级别、漏洞 ID、组件名组合筛选，漏洞详情可展开，快照历史按项目回看；SQLite 持久化，刷新页面数据仍在。
+- **真实数据验证**：对 Files2Picture（npm，143 个组件）扫描命中 24 条漏洞（高危 14、中危 8、低危 2），使用索引后匹配耗时约 0.01 秒；对 OptioBackend（pip）扫描时因 requirements.txt 未锁定精确版本返回失败与明确提示，符合设计预期。
+- **质量保障**：后端 44 个 pytest 用例覆盖 lockfile 解析、版本边界、CVSS 分级、索引构建与 7 个接口；前端经浏览器走查三个页面与添加、扫描、筛选、删除流程。
+
+同时也要诚实说明不足：系统为单机单用户，无账号与权限；扫描为同步执行，没有任务队列；报告汇总只统计当前筛选结果；PyPI 侧只接受精确固定版本，不做范围解析；OSV 快照需要用户自行离线准备，未实现自动更新；前端尚无自动化测试。
 
 ## 7.2 后续改进方向（向完整版毕业设计演进）
 
-1. 【例如：补充用户注册登录与基础权限控制】
-2. 【例如：优化界面交互、空状态提示与移动端适配】
-3. 【例如：补充自动化测试与线上公网部署】
+结合开发中实际踩到的坑，后续可以从以下方向扩展：
+
+1. **OSV 数据规模与增量更新**：原始快照包含 23 万余个 npm 记录与 2.7 万余个 PyPI 记录，直接扫描目录建索引耗时约 4 分钟，因此实现了 `scripts/build_osv_index.py` 编译成按包名分组的 SQLite 紧凑索引（npm 约 45 MB、PyPI 约 32 MB），扫描时只查索引。后续可基于 OSV 的 modified 时间戳做增量更新，或改为后台定时同步。
+2. **依赖版本解析**：`requirements.txt` 未锁定版本时当前直接报错并提示先 `pip freeze` / `pip-compile`，后续可接入本地解析器（如 uv 或 pip-tools）在离线条件下生成锁定版本后再匹配。
+3. **开发与交付流程**：开发中发现本地 Git 提交通道对尚未推送到远端的分支会报 Branch not found，因此本地 worktree 分支改用带签名的本地提交、合并时再 cherry-pick 回 main，保留了按天小步提交的历史。
+4. **功能扩展**：账号体系与基础权限、定时扫描与告警推送、报告导出（CSV / PDF）、运行时可达性分析、自动生成修复 PR、更多语言生态，以及前端组件测试与公网部署。
