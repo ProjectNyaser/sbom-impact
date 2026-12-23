@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"sbom-impact/desktop/internal/ecosystem"
 	"sbom-impact/desktop/internal/osv"
 	"sbom-impact/desktop/internal/sbom"
 	"sbom-impact/desktop/internal/store"
@@ -22,7 +23,7 @@ var (
 	ErrProjectNotFound = errors.New("项目不存在")
 )
 
-const MissingOSVWarning = "本地 OSV 快照缺失，请先准备 OSV 快照；本次未执行漏洞匹配"
+const MissingOSVWarning = "该生态的本地 OSV 快照/索引未准备，请运行 index fetch 下载快照并用 index 构建索引；本次未执行漏洞匹配"
 
 type CreateInput struct {
 	Name      string
@@ -33,7 +34,7 @@ type CreateInput struct {
 // CreateProject validates the local path, resolves it, rejects duplicates and
 // inserts the project.
 func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
-	if in.Ecosystem != "npm" && in.Ecosystem != "pypi" {
+	if ecosystem.Get(in.Ecosystem) == nil {
 		return store.Project{}, fmt.Errorf("不支持的生态：%s", in.Ecosystem)
 	}
 	rawPath := strings.TrimSpace(in.Path)

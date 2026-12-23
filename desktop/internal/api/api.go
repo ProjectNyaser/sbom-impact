@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"sbom-impact/desktop/internal/ecosystem"
 	"sbom-impact/desktop/internal/report"
 	"sbom-impact/desktop/internal/service"
 	"sbom-impact/desktop/internal/store"
@@ -185,8 +186,8 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, []any{"body", "ecosystem"}, "Field required", "missing")
 		return
 	}
-	if *payload.Ecosystem != "npm" && *payload.Ecosystem != "pypi" {
-		writeValidation(w, []any{"body", "ecosystem"}, "Input should be 'npm' or 'pypi'", "literal_error")
+	if *payload.Ecosystem == "" || ecosystem.Get(*payload.Ecosystem) == nil {
+		writeValidation(w, []any{"body", "ecosystem"}, "不支持的生态："+*payload.Ecosystem, "literal_error")
 		return
 	}
 

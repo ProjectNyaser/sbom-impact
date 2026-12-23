@@ -11,10 +11,17 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"sbom-impact/desktop/internal/ecosystem"
 )
 
 // IndexFile returns the SQLite file name of an ecosystem's compact index.
-func IndexFile(ecosystem string) string { return indexFiles[ecosystem] }
+func IndexFile(ecosystemID string) string {
+	if eco := ecosystem.Get(ecosystemID); eco != nil {
+		return eco.IndexFile()
+	}
+	return ""
+}
 
 type IndexStats struct {
 	Records  int
@@ -38,14 +45,20 @@ CREATE TABLE vulns (
     entry TEXT NOT NULL,
     PRIMARY KEY (pkg, osv_id)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_vulns_osv_id ON vulns(osv_id);
+
+CREATE TABLE file_state (
+    id TEXT PRIMARY KEY,
+    modified TEXT
+);
 `
 
 // ResolveEcosystemDir finds the snapshot directory of an ecosystem, matching
-// the OSV name case-insensitively (npm / PyPI).
-func ResolveEcosystemDir(snapshotDir, ecosystem string) (string, error) {
-	wanted := osvEcosystem[ecosystem]
-	if wanted == "" {
-		wanted = ecosystem
+// its OSV name case-insensitively (npm / PyPI / Go / crates.io ...).
+func ResolveEcosystemDir(snapshotDir, ecosystemID string) (string, error) {
+	wanted := ecosystemID
+	if eco := ecosystem.Get(ecosystemID); eco != nil {
+		wanted = eco.OSVName()
 	}
 	direct := filepath.Join(snapshotDir, wanted)
 	if info, err := os.Stat(direct); err == nil && info.IsDir() {
@@ -77,8 +90,14 @@ type indexSlot struct {
 
 // recordRows turns one OSV record into (package, osv_id, entry_json) rows,
 // mirroring backend/app/services/osv_index.py:record_rows.
-func recordRows(ecosystem string, record map[string]any, osvID string) ([][3]string, error) {
-	osvEco := osvEcosystem[ecosystem]
+func recordRows(ecosystemID string, record map[string]any, osvID string) ([][3]string, error) {
+	eco := ecosystem.Get(ecosystemID)
+	if eco == nil {
+		return nil, fmt.Errorf("unsupported ecosystem: %s", ecosystemID)
+	}
+	if recordWithdrawn(record) {
+		return nil, nil
+	}
 	summary, _ := record["summary"].(string)
 	summary = strings.TrimSpace(summary)
 	severity := SeverityFromRecord(record)
@@ -96,12 +115,12 @@ func recordRows(ecosystem string, record map[string]any, osvID string) ([][3]str
 			if pkg == nil {
 				continue
 			}
-			eco, _ := pkg["ecosystem"].(string)
-			if eco != osvEco {
+			ecoName, _ := pkg["ecosystem"].(string)
+			if !eco.MatchOSV(ecoName) {
 				continue
 			}
 			pkgName, _ := pkg["name"].(string)
-			name := NormalizeName(ecosystem, pkgName)
+			name := eco.Normalize(pkgName)
 			if name == "" {
 				continue
 			}
@@ -182,6 +201,19 @@ func stringValue(v any) string {
 	return fmt.Sprint(v)
 }
 
+// recordWithdrawn reports whether an OSV record has a non-empty withdrawn
+// timestamp; such records must never be indexed or matched.
+func recordWithdrawn(record map[string]any) bool {
+	value, ok := record["withdrawn"]
+	if !ok || value == nil {
+		return false
+	}
+	if text, ok := value.(string); ok {
+		return strings.TrimSpace(text) != ""
+	}
+	return strings.TrimSpace(stringValue(value)) != ""
+}
+
 func indexURL(record map[string]any, osvID string) string {
 	if refs, ok := record["references"].([]any); ok {
 		for _, rawRef := range refs {
@@ -225,11 +257,12 @@ func indexIsCurrent(path string) bool {
 
 // BuildIndex compiles one ecosystem's OSV JSON files into the compact SQLite
 // index (meta + vulns), mirroring backend/scripts/build_osv_index.py.
-func BuildIndex(ecosystem, snapshotDir, outPath string, force bool) (IndexStats, error) {
-	if _, ok := indexFiles[ecosystem]; !ok {
-		return IndexStats{}, fmt.Errorf("unsupported ecosystem: %s", ecosystem)
+func BuildIndex(ecosystemID, snapshotDir, outPath string, force bool) (IndexStats, error) {
+	eco := ecosystem.Get(ecosystemID)
+	if eco == nil {
+		return IndexStats{}, fmt.Errorf("unsupported ecosystem: %s", ecosystemID)
 	}
-	directory, err := ResolveEcosystemDir(snapshotDir, ecosystem)
+	directory, err := ResolveEcosystemDir(snapshotDir, ecosystemID)
 	if err != nil {
 		return IndexStats{}, err
 	}
@@ -302,11 +335,14 @@ func BuildIndex(ecosystem, snapshotDir, outPath string, force bool) (IndexStats,
 		if err := json.Unmarshal(raw, &record); err != nil || record == nil {
 			continue
 		}
+		if recordWithdrawn(record) {
+			continue
+		}
 		osvID, _ := record["id"].(string)
 		if osvID == "" {
 			osvID = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 		}
-		rows, err := recordRows(ecosystem, record, osvID)
+		rows, err := recordRows(ecosystemID, record, osvID)
 		if err != nil {
 			db.Close()
 			_ = os.Remove(tmpPath)
@@ -335,8 +371,8 @@ func BuildIndex(ecosystem, snapshotDir, outPath string, force bool) (IndexStats,
 
 	meta := [][2]string{
 		{"format_version", IndexFormatVersion},
-		{"ecosystem", ecosystem},
-		{"osv_ecosystem", osvEcosystem[ecosystem]},
+		{"ecosystem", ecosystemID},
+		{"osv_ecosystem", eco.OSVName()},
 		{"source_dir", directory},
 		{"built_at", time.Now().UTC().Format("2006-01-02T15:04:05Z")},
 		{"record_count", fmt.Sprint(recordCount)},

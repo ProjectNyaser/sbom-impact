@@ -10,31 +10,27 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 
-	"github.com/Masterminds/semver/v3"
-	pep440 "github.com/aquasecurity/go-pep440-version"
 	_ "modernc.org/sqlite"
 
+	"sbom-impact/desktop/internal/ecosystem"
 	"sbom-impact/desktop/internal/paths"
 	"sbom-impact/desktop/internal/sbom"
 )
 
 const IndexFormatVersion = "1"
 
-var (
-	osvEcosystem = map[string]string{"npm": "npm", "pypi": "PyPI"}
-	dirNames     = map[string]string{"npm": "npm", "pypi": "PyPI"}
-	indexFiles   = map[string]string{"npm": "npm.sqlite", "pypi": "pypi.sqlite"}
-)
-
 func SnapshotRoot() string { return paths.SnapshotRoot() }
 func IndexRoot() string    { return paths.IndexRoot() }
 
-func IndexPath(ecosystem string) string {
-	return filepath.Join(IndexRoot(), indexFiles[ecosystem])
+func IndexPath(ecosystemID string) string {
+	name := ecosystemID + ".sqlite"
+	if eco := ecosystem.Get(ecosystemID); eco != nil {
+		name = eco.IndexFile()
+	}
+	return filepath.Join(IndexRoot(), name)
 }
 
 type Range struct {
@@ -62,31 +58,27 @@ type Hit struct {
 	OsvURL           *string
 }
 
-// NormalizeName normalizes a package name for lookup: PyPI names are
-// case-insensitive with `-_.` runs treated as one `-` (PEP 503); npm names
-// are lowercase.
-func NormalizeName(ecosystem, name string) string {
-	cleaned := strings.TrimSpace(name)
-	if ecosystem == "pypi" {
-		return strings.ToLower(pypiSepRe.ReplaceAllString(cleaned, "-"))
+// NormalizeName normalizes a package name for lookup using the ecosystem
+// component (npm lowercase, PyPI PEP 503, and so on).
+func NormalizeName(ecosystemID, name string) string {
+	if eco := ecosystem.Get(ecosystemID); eco != nil {
+		return eco.Normalize(name)
 	}
-	return strings.ToLower(cleaned)
+	return strings.ToLower(strings.TrimSpace(name))
 }
-
-var pypiSepRe = regexp.MustCompile(`[-_.]+`)
 
 // SnapshotAvailable reports whether a readable index or raw snapshot directory
 // for the ecosystem exists.
-func SnapshotAvailable(ecosystem string) bool {
-	if _, ok := indexFiles[ecosystem]; !ok {
+func SnapshotAvailable(ecosystemID string) bool {
+	if ecosystem.Get(ecosystemID) == nil {
 		return false
 	}
-	conn := openIndex(ecosystem)
+	conn := openIndex(ecosystemID)
 	if conn != nil {
 		conn.Close()
 		return true
 	}
-	dir := ecosystemDir(ecosystem)
+	dir := ecosystemDir(ecosystemID)
 	if dir == "" {
 		return false
 	}
@@ -94,15 +86,18 @@ func SnapshotAvailable(ecosystem string) bool {
 	return err == nil && len(matches) > 0
 }
 
-func ecosystemDir(ecosystem string) string {
+func ecosystemDir(ecosystemID string) string {
 	root := SnapshotRoot()
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return ""
 	}
-	wanted := dirNames[ecosystem]
+	wanted := ecosystemID
+	if eco := ecosystem.Get(ecosystemID); eco != nil {
+		wanted = eco.OSVName()
+	}
 	if wanted == "" {
-		wanted = ecosystem
+		wanted = ecosystemID
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -217,14 +212,15 @@ func lookupIndex(conn *sql.DB, pkg string) ([]Entry, error) {
 
 var rawCache sync.Map // directory -> map[string][]Entry
 
-func loadDirIndex(ecosystem, directory string) map[string][]Entry {
+func loadDirIndex(ecosystemID, directory string) map[string][]Entry {
 	if cached, ok := rawCache.Load(directory); ok {
 		return cached.(map[string][]Entry)
 	}
 	index := map[string][]Entry{}
-	osvEco := osvEcosystem[ecosystem]
-	if osvEco == "" {
-		osvEco = ecosystem
+	eco := ecosystem.Get(ecosystemID)
+	if eco == nil {
+		rawCache.Store(directory, index)
+		return index
 	}
 	entries, err := os.ReadDir(directory)
 	if err == nil {
@@ -238,6 +234,9 @@ func loadDirIndex(ecosystem, directory string) map[string][]Entry {
 			}
 			var record map[string]any
 			if err := json.Unmarshal(raw, &record); err != nil || record == nil {
+				continue
+			}
+			if recordWithdrawn(record) {
 				continue
 			}
 			osvID, _ := record["id"].(string)
@@ -257,12 +256,12 @@ func loadDirIndex(ecosystem, directory string) map[string][]Entry {
 				if pkg == nil {
 					continue
 				}
-				eco, _ := pkg["ecosystem"].(string)
-				if eco != osvEco {
+				ecoName, _ := pkg["ecosystem"].(string)
+				if !eco.MatchOSV(ecoName) {
 					continue
 				}
 				pkgName, _ := pkg["name"].(string)
-				name := NormalizeName(ecosystem, pkgName)
+				name := eco.Normalize(pkgName)
 				if name == "" {
 					continue
 				}
@@ -356,16 +355,16 @@ func MatchComponents(components []sbom.Component) ([]Hit, error) {
 		}
 	}()
 	for _, comp := range components {
-		name, version, ecosystem := comp.Name, comp.Version, comp.Ecosystem
-		if name == "" || version == "" || (ecosystem != "npm" && ecosystem != "pypi") {
+		name, version, ecosystemID := comp.Name, comp.Version, comp.Ecosystem
+		if name == "" || version == "" || ecosystem.Get(ecosystemID) == nil {
 			continue
 		}
-		conn, opened := connections[ecosystem]
+		conn, opened := connections[ecosystemID]
 		if !opened {
-			conn = openIndex(ecosystem)
-			connections[ecosystem] = conn
+			conn = openIndex(ecosystemID)
+			connections[ecosystemID] = conn
 		}
-		pkg := NormalizeName(ecosystem, name)
+		pkg := NormalizeName(ecosystemID, name)
 		var entries []Entry
 		var err error
 		if conn != nil {
@@ -374,14 +373,14 @@ func MatchComponents(components []sbom.Component) ([]Hit, error) {
 				return nil, err
 			}
 		} else {
-			entries = fallbackEntries(ecosystem, pkg)
+			entries = fallbackEntries(ecosystemID, pkg)
 		}
 		for _, entry := range entries {
-			affected, fixed := Match(version, ecosystem, entry.Ranges, entry.Versions)
+			affected, fixed := Match(version, ecosystemID, entry.Ranges, entry.Versions)
 			if !affected {
 				continue
 			}
-			key := [4]string{name, version, ecosystem, entry.OsvID}
+			key := [4]string{name, version, ecosystemID, entry.OsvID}
 			if seen[key] {
 				continue
 			}
@@ -390,7 +389,7 @@ func MatchComponents(components []sbom.Component) ([]Hit, error) {
 			hits = append(hits, Hit{
 				ComponentName:    name,
 				ComponentVersion: version,
-				Ecosystem:        ecosystem,
+				Ecosystem:        ecosystemID,
 				OsvID:            entry.OsvID,
 				Summary:          entry.Summary,
 				Severity:         entry.Severity,
@@ -403,33 +402,13 @@ func MatchComponents(components []sbom.Component) ([]Hit, error) {
 }
 
 // Compare compares two versions in the ecosystem; ok is false when either
-// version cannot be parsed.
-func Compare(ecosystem, a, b string) (int, bool) {
-	if ecosystem == "npm" {
-		return compareNpm(a, b)
-	}
-	va, errA := pep440.Parse(a)
-	vb, errB := pep440.Parse(b)
-	if errA != nil || errB != nil {
+// version cannot be parsed by that ecosystem's comparator.
+func Compare(ecosystemID, a, b string) (int, bool) {
+	eco := ecosystem.Get(ecosystemID)
+	if eco == nil {
 		return 0, false
 	}
-	return va.Compare(vb), true
-}
-
-func compareNpm(a, b string) (int, bool) {
-	va, errA := semver.NewVersion(a)
-	vb, errB := semver.NewVersion(b)
-	if errA == nil && errB == nil {
-		return va.Compare(vb), true
-	}
-	// Fall back to PEP 440 ordering, like the Python backend falls back to
-	// packaging.version.Version.
-	pa, errA := pep440.Parse(a)
-	pb, errB := pep440.Parse(b)
-	if errA != nil || errB != nil {
-		return 0, false
-	}
-	return pa.Compare(pb), true
+	return eco.Compare(a, b)
 }
 
 // Match returns whether version is affected and the smallest fixed version

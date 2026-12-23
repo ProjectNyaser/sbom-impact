@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     path TEXT NOT NULL UNIQUE,
-    ecosystem TEXT NOT NULL CHECK (ecosystem IN ('npm', 'pypi')),
+    ecosystem TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 
@@ -129,7 +129,58 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := migrateProjectsEcosystem(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate projects.ecosystem: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrateProjectsEcosystem rebuilds a legacy projects table whose CHECK
+// constraint only allowed npm and pypi. Newer databases have no CHECK so the
+// registry can be extended without a schema change; existing rows and ids are
+// preserved, including snapshots that reference projects.
+func migrateProjectsEcosystem(db *sql.DB) error {
+	var tableSQL string
+	if err := db.QueryRow("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'projects'").Scan(&tableSQL); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if !strings.Contains(strings.ToUpper(tableSQL), "CHECK") || !strings.Contains(strings.ToLower(tableSQL), "ecosystem") {
+		return nil
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		return err
+	}
+	defer db.Exec("PRAGMA foreign_keys = ON")
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+CREATE TABLE projects_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    ecosystem TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO projects_new (id, name, path, ecosystem, created_at)
+SELECT id, name, path, ecosystem, created_at FROM projects`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DROP TABLE projects"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("ALTER TABLE projects_new RENAME TO projects"); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }

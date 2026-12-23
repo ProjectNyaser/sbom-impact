@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"sbom-impact/desktop/internal/ecosystem"
 	"sbom-impact/desktop/internal/sbom"
 )
 
@@ -176,7 +177,7 @@ func writeIndex(t *testing.T, fixture osvFixture) {
 
 // buildTestIndex writes the same meta + vulns layout as the Python
 // build_osv_index.py script.
-func buildTestIndex(t *testing.T, ecosystem string, records []map[string]any, outPath string) {
+func buildTestIndex(t *testing.T, ecosystemID string, records []map[string]any, outPath string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -192,7 +193,11 @@ func buildTestIndex(t *testing.T, ecosystem string, records []map[string]any, ou
 	`); err != nil {
 		t.Fatal(err)
 	}
-	osvEco := osvEcosystem[ecosystem]
+	eco := ecosystem.Get(ecosystemID)
+	if eco == nil {
+		t.Fatalf("unknown ecosystem %s", ecosystemID)
+	}
+	osvEco := eco.OSVName()
 	for _, record := range records {
 		id, _ := record["id"].(string)
 		summary, _ := record["summary"].(string)
@@ -216,11 +221,15 @@ func buildTestIndex(t *testing.T, ecosystem string, records []map[string]any, ou
 					continue
 				}
 				pkg, _ := affected["package"].(map[string]any)
-				if pkg == nil || pkg["ecosystem"] != osvEco {
+				if pkg == nil {
+					continue
+				}
+				ecoName, _ := pkg["ecosystem"].(string)
+				if !eco.MatchOSV(ecoName) {
 					continue
 				}
 				name, _ := pkg["name"].(string)
-				name = NormalizeName(ecosystem, name)
+				name = eco.Normalize(name)
 				if name == "" {
 					continue
 				}
@@ -285,7 +294,7 @@ func buildTestIndex(t *testing.T, ecosystem string, records []map[string]any, ou
 	}
 	meta := map[string]string{
 		"format_version": IndexFormatVersion,
-		"ecosystem":      ecosystem,
+		"ecosystem":      ecosystemID,
 		"osv_ecosystem":  osvEco,
 	}
 	for key, value := range meta {
