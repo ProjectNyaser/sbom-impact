@@ -10,6 +10,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 - 前端：Vue 3 + Vite，位于 `frontend/`
 - 后端：Python FastAPI，位于 `backend/`
+- 桌面版：纯 Go + MyGO（`github.com/egoist/mygo`，无 cgo），位于 `desktop/`；复用同一套前端与 `/api/v1` 契约，不监听端口（`mygo` 方案托管前端，`api` 方案托管 API）
 - 数据库：SQLite，文件位于 `data/`（不入库）
 - 需求与设计文档：`docs/requirements.md`、`docs/design.md`
 - 论文：`paper/paper.md`（纯 Markdown）
@@ -20,6 +21,14 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `backend/app/api/` 路由层
 - `backend/app/services/` 逻辑层（SBOM 解析、漏洞匹配、报告生成）
 - `backend/app/models.py` 数据层
+
+桌面版分层（`desktop/`）：
+
+- `main.go` 窗口入口（`mygo.SetFrontend` + `protocol.HandleFunc("api", ...)`）
+- `internal/api/` 路由层（与 FastAPI 相同的 7 个接口与返回约定）
+- `internal/sbom/`、`internal/osv/`、`internal/report/` 逻辑层
+- `internal/store/` 数据层（modernc.org/sqlite）
+- `internal/web/` 嵌入 `frontend/dist`（由 `scripts/build.ps1` 复制到 `internal/web/static/`）
 
 ## 3. 启动命令
 
@@ -36,6 +45,8 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 前端：`cd frontend && pnpm install && pnpm dev`（监听 `5173`，`/api` 代理到 `127.0.0.1:8000`）
 - 测试：`cd backend && uv run pytest`
 - 前端构建：`cd frontend && pnpm build`
+- 桌面版构建：`pwsh -File desktop/scripts/build.ps1`（输出 `desktop/dist/sbom-impact.exe`）
+- 桌面版测试：`cd desktop && go test ./...`（Go 在 `E:\Dev\go\bin`，需加 PATH）
 
 ## 4. 红线与禁区
 

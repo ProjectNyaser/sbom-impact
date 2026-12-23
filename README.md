@@ -28,7 +28,8 @@
 
 ## 技术栈
 
-Vue 3 + FastAPI + SQLite
+- 原版（main）：Vue 3 + FastAPI + SQLite
+- 桌面版（`desktop/`，纯 Go + MyGO）：Vue 3 + Go + modernc SQLite + MyGO 窗口
 
 ## 目录结构
 
@@ -49,6 +50,10 @@ sbom-impact/
 │   ├── app/
 │   ├── scripts/         # OSV 索引构建脚本
 │   └── tests/           # pytest 测试
+├── desktop/             # Go + MyGO 桌面版（纯 Go，无 cgo）
+│   ├── main.go          # 窗口入口：mygo 静态前端 + api 自定义协议
+│   ├── internal/        # store / sbom / osv / report / api / paths / web
+│   └── scripts/         # build.ps1：构建前端并嵌入 exe
 ├── frontend/            # Vue 3 + Vite 前端
 └── data/                # SQLite 数据库与 OSV 快照（不入库）
 ```
@@ -78,3 +83,25 @@ pnpm dev
 - 数据库默认写到仓库根目录的 `data/sbom_impact.db`（不入库），可用 `DATABASE_URL=sqlite:///...` 覆盖。
 - 索引默认写到快照目录同级的 `osv-index/`（不入库），可用 `OSV_INDEX_DIR` 或脚本的 `--index-dir` 覆盖。
 - 测试：`cd backend && uv run pytest`；前端构建：`cd frontend && pnpm build`。
+
+## Go 桌面版（MyGO）
+
+`desktop/` 是同一套 API 与前端界面的纯 Go 桌面壳：不监听任何端口，前端走 MyGO 的 `mygo` 方案，`/api/v1` 挂在 `api` 方案上（`protocol.HandleFunc("api", ...)`）。窗口加载嵌入的前端，退出即结束进程。
+
+依赖：Go 1.27+（`E:\Dev\go\bin`）、pnpm。数据与 Python 版共用：默认读仓库根目录 `data/` 下的 SQLite 数据库与 OSV 索引。
+
+```powershell
+# 1) 构建前端并嵌入 exe（输出 desktop/dist/sbom-impact.exe）
+pwsh -File desktop/scripts/build.ps1
+
+# 2) 运行（默认读仓库根目录 data/sbom_impact.db 与 data/osv-snapshot、data/osv-index）
+desktop\dist\sbom-impact.exe
+
+# 3) 测试（解析 / 版本匹配 / API）
+cd desktop
+go test ./...
+```
+
+- 环境变量与 Python 版一致：`DATABASE_URL`（`sqlite:///...`）、`OSV_SNAPSHOT_DIR`、`OSV_INDEX_DIR`；相对路径按仓库根目录解析，`SBOM_IMPACT_ROOT` 可显式指定仓库根目录。
+- 真实数据回归（可选）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_SNAPSHOT` 后运行 `go test ./internal/api -run TestRealDataProjects -v`，会扫描本机 Files2Picture 与 OptioBackend 并校验 143 组件 / 24 命中与失败记录。
+- 桌面版前端仅在 `mygo` 方案页面下把 API 地址切到 `http://api.localhost`（Windows）或 `api://localhost`（macOS/Linux）；`pnpm dev` 仍走 Vite 代理。
