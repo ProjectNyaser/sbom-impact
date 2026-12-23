@@ -14,7 +14,7 @@
 
 - 桌面端：Go 1.27+（纯 Go，无 cgo）+ MyGO（`github.com/egoist/mygo`）；默认原生 UI，`--webview` 可选 WebView 承载早期 Vue 前端
 - 数据层：SQLite（`modernc.org/sqlite`，纯 Go 驱动）
-- 漏洞数据：本地 OSV 快照 + 按生态独立的紧凑 SQLite 索引（`data/osv-index/<id>.sqlite`）；`index fetch / build / update / list` 管理下载、建索引、增量同步与状态
+- 漏洞数据：每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`）；`index update / list` 管理下载、同步与状态
 - 生态：`desktop/internal/ecosystem` 组件注册表（`ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`），新增生态只需注册组件
 - 早期版本：`backend/`（Python FastAPI 参考实现）与 `frontend/`（Vue 3 + Vite 前端）保留，供 `--webview` 模式嵌入与结果对照，不再是主线
 
@@ -49,7 +49,7 @@ sbom-impact/
 ├── README.md            # 项目简介与启动方式
 ├── docs/
 │   ├── requirements.md  # 需求分析
-│   └── design.md        # 系统设计：架构、表结构、API、索引
+│   └── design.md        # 系统设计：架构、表结构、API、OSV 单文件
 ├── paper/
 ├── desktop/             # Go + MyGO 桌面应用（主线，纯 Go，无 cgo）
 │   ├── main.go          # 默认原生 UI；--webview 可选；index 子命令
@@ -57,19 +57,19 @@ sbom-impact/
 │   │   ├── ecosystem/   # 生态组件接口、注册表、16 个生态解析器、规范化、版本比较、PURL
 │   │   ├── store/       # SQLite（projects / snapshots / vulnerability_hits，含旧 CHECK 迁移）
 │   │   ├── sbom/        # 调用生态组件生成 CycloneDX components
-│   │   ├── osv/         # OSV 匹配、严重级别、索引构建、fetch、update（流式增量 + 周期全量 diff）
+│   │   ├── osv/         # OSV 单文件存储与匹配、严重级别、同步（集合同构 + 流式增量 + 周期全量 diff）
 │   │   ├── report/      # 影响面聚合与排序
 │   │   ├── service/     # 项目添加 / 扫描 / 删除
-│   │   ├── nativeui/    # 原生 UI：项目、报告、快照历史、漏洞库（数据/索引）
+│   │   ├── nativeui/    # 原生 UI：项目、报告、快照历史、漏洞库
 │   │   ├── api/         # /api/v1 七个接口（--webview 模式）
-│   │   ├── osvindex/    # index 子命令逻辑（fetch / build / update / list）
+│   │   ├── osvindex/    # index 子命令逻辑（update / list）
 │   │   ├── paths/       # 仓库根与数据路径解析
 │   │   └── web/         # 嵌入前端静态资源（build.ps1 生成）
-│   ├── cmd/osvindex/    # 独立索引 CLI（与 exe index 等价）
+│   ├── cmd/osvindex/    # 独立 OSV 数据 CLI（与 exe index 等价）
 │   └── scripts/build.ps1
 ├── backend/             # 早期版本：FastAPI 参考实现
 ├── frontend/            # 早期版本：Vue 3 前端（--webview 时嵌入）
-└── data/                # SQLite 数据库、OSV 快照与索引（不入库）
+└── data/                # SQLite 数据库与各生态 OSV 数据（不入库）
 ```
 
 ## 构建与运行
@@ -80,12 +80,10 @@ sbom-impact/
 # 1) 构建（前端资源 + exe，输出 desktop/dist/sbom-impact.exe）
 pwsh -File desktop/scripts/build.ps1
 
-# 2) 漏洞库数据准备（OSV 快照默认 data/osv-snapshot/<OSVName>/，索引默认 data/osv-index/<id>.sqlite）
+# 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）
 #    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出
-desktop\dist\sbom-impact.exe index fetch --ecosystem all | Out-String      # 下载全部内置生态 all.zip（或逗号分隔 id）
-desktop\dist\sbom-impact.exe index build --ecosystem all | Out-String      # 为已有快照的生态建索引（缺快照跳过并提示 fetch）
-desktop\dist\sbom-impact.exe index update --ecosystem all | Out-String     # 同步 OSV 数据并更新索引
-desktop\dist\sbom-impact.exe index list | Out-String                       # 表格列出各生态快照/索引状态
+desktop\dist\sbom-impact.exe index update --ecosystem all | Out-String      # 首次下载 all.zip，之后默认增量（或逗号分隔 id）
+desktop\dist\sbom-impact.exe index list | Out-String                       # 表格列出各生态状态 / 记录数 / 条目数 / 文件大小
 
 # 3) 运行（默认原生 UI：不启动 WebView，不监听端口）
 desktop\dist\sbom-impact.exe
@@ -102,22 +100,21 @@ go test ./...
 
 ### index update 同步策略
 
-- **首次 / `--force` / `--full`**：下载该生态 `all.zip` 全量解压并全量建索引；用完整 `modified_id.csv` 初始化索引内的 `file_state(id, modified)` 与 `meta.watermark`，并记录 `meta.full_diff_at`。
-- **默认轻量增量**：流式读取 `modified_id.csv`（倒序），遇到时间严格小于 `watermark` 立即停止并关闭响应；对 `ts >= watermark` 的记录（相同时间戳也会再经手一次，幂等）下载单条 `<ID>.json`、写入快照、按 `osv_id` 删旧行插新行并更新 `file_state`；结束把 `watermark` 设为 CSV 第一行时间。已一致且本地文件存在的记录跳过。
-- **周期全量对比**：距上次 `full_diff_at` 超过 7 天（或传 `--full-diff`）时下载完整 CSV 与 `file_state` 全量 diff：新增下载、改动替换、本地有而远端已无的 ID 删除本地 JSON 与索引行，最后整体替换 `file_state` 与 `watermark`。
-- **withdrawn 过滤**：索引构建、原始快照回退与增量更新都跳过非空 `withdrawn` 记录，已有旧行会在更新/重建时移除。
-- `--ecosystem` 支持逗号分隔 id；`index`（不带子命令或 `--ecosystem all`）与 `index fetch` 默认 all，`index build` 的 all 只构建已有快照的生态，`index update` 默认 all。
-- 增量输出 `incremental: added N, updated M, removed K in X s`；全量对比输出 `full diff: ...`。
+- **单文件 schema（`format_version=2`）**：`meta(key, value)`、`records(id, modified, raw)`（原始 OSV JSON 字节）、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`。不存在独立的快照目录或索引目录。
+- **首次 / `--force` / `--full`**：先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个解压解析，在同一事务写 `records + vulns + meta`（`all.zip` 内所有记录都进 `records`，withdrawn 记录只写 `records`、不生成 `vulns` 行），最后原子替换目标 SQLite。
+- **集合同构的 CSV 对比**：`modified_id.csv` 的行就是 `records(id, modified)` 的投影，先插入临时表 `incoming`。轻量增量流式读取 CSV，遇到时间严格小于当前水位线（直接 `SELECT MAX(modified) FROM records`，不另存 `meta.watermark`）就停止并关闭响应；完整 diff（距上次 `full_diff_at` 满 7 天或 `--full-diff`）读取整份 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID 并拉取单条 `<ID>.json`，事务内 upsert `records` 并按 `osv_id` 删旧插新 `vulns`；完整 diff 额外删除 `records` 中有而 `incoming` 中没有的条目及其 `vulns` 行。
+- **withdrawn**：非空 `withdrawn` 记录仍保存在 `records`，但 `vulns` 不保留其行，因此全量对比不会把它当作新条目反复拉取，也不会参与匹配。
+- **输出**：增量输出 `incremental: added N, updated M, removed K in X s`；全量对比输出 `full_diff: ...`；首次输出 `full: N records ...`。
+- `--ecosystem` 默认 `all`（全部 16 个内置生态），支持逗号分隔 id；`--data-dir` 可指定数据目录。
 
 ### 环境变量与数据位置
 
-- 快照：默认 `data/osv-snapshot/<OSVName>/`（OSV 原名，保留大小写与空格，如 `Go`、`GitHub Actions`、`crates.io`）；`OSV_SNAPSHOT_DIR` 可覆盖。
-- 索引：默认 `data/osv-index/<id>.sqlite`（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_INDEX_DIR` 可覆盖。索引仍为 `meta + vulns`，`format_version=1`，新增 `file_state` 表与 `idx_vulns_osv_id` 索引。
+- 漏洞数据目录：默认 `data/osv/`，每个生态一个文件（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_DATA_DIR` 环境变量或 `--data-dir` 可覆盖。
 - 数据库：默认 `data/sbom_impact.db`，`DATABASE_URL=sqlite:///...` 可覆盖；旧的 `projects.ecosystem` CHECK 约束会在打开时自动迁移，旧 npm/pypi 数据保留。
 - `SBOM_IMPACT_ROOT` 可显式指定仓库根目录。
-- 扫描时若该生态没有可读索引或原始快照，扫描仍成功但带 `warning`：提示该生态索引未准备，可运行 `index fetch` 下载并用 `index` 构建。
-- 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_SNAPSHOT` 后运行 `go test ./internal/api -run TestRealDataProjects -v`。
+- 扫描时若该生态没有可读的 OSV 数据文件，扫描仍成功但带 `warning`：提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
+- 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `data/osv`）后运行 `go test ./internal/api -run TestRealDataProjects -v`。
 
 ### 原生 UI 的「漏洞库」页
 
-第四个页签「漏洞库」列出全部内置生态的快照文件数、索引条数与大小、状态（就绪 / 缺索引 / 缺快照）；提供「下载快照」「构建索引」「一键更新」和「刷新状态」。下载、构建与更新在后台 goroutine 执行，显示进度文本，任务进行中禁用按钮，完成后自动刷新状态，出错显示错误信息；「一键更新」调用与 CLI 相同的 `osv.UpdateEcosystem`（有索引状态走轻量增量，首次或满 7 天走全量流程）。项目页在没有任何可用索引时显示明显提示与「前往漏洞库」跳转按钮。
+第四个页签「漏洞库」每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」操作；页头提供「一键更新」与「刷新状态」。更新在后台 goroutine 执行，显示进度文本，任务进行中禁用按钮，完成后自动刷新状态，出错显示错误信息；单行更新与「一键更新」都调用与 CLI 相同的 `osv.UpdateEcosystem`（有本地数据走轻量增量，首次或满 7 天走全量流程）。项目页在没有任何可用生态数据时显示「漏洞库未准备」提示与「前往漏洞库」跳转按钮。

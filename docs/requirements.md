@@ -44,8 +44,8 @@ MVP 阶段不做账号与权限，两类角色共用同一套桌面界面。
 | 编号 | 模块 | 功能描述 | 优先级 |
 | --- | --- | --- | --- |
 | F1 | 项目接入与 SBOM 生成 | 添加本地项目目录并从注册表选择生态（npm / pip / Maven / Go / crates.io / RubyGems / Packagist / NuGet 等），解析依赖声明文件，生成 CycloneDX 格式 SBOM 并入库 | P0 |
-| F2 | 漏洞匹配与影响面分析 | 用本地 OSV 漏洞快照（紧凑 SQLite 索引）匹配 SBOM 中的组件与版本，按项目、组件、漏洞三级聚合影响面 | P0 |
-| F3 | 影响面报告与升级建议 | 桌面界面展示受影响项目、组件当前版本、修复版本与升级优先级，支持筛选、历史记录与漏洞库（数据 / 索引）管理 | P0 |
+| F2 | 漏洞匹配与影响面分析 | 用每个生态一个本地 OSV SQLite 文件匹配 SBOM 中的组件与版本，按项目、组件、漏洞三级聚合影响面 | P0 |
+| F3 | 影响面报告与升级建议 | 桌面界面展示受影响项目、组件当前版本、修复版本与升级优先级，支持筛选、历史记录与漏洞库更新管理 | P0 |
 
 两条核心闭环：
 
@@ -62,7 +62,7 @@ flowchart TD
     D --> E[解析依赖声明文件]
     E --> F[生成 CycloneDX 格式 SBOM]
     F --> G[(SQLite 项目与快照表)]
-    G --> H[与本地 OSV 漏洞快照索引匹配]
+    G --> H[与本地 OSV 漏洞库匹配]
     H --> I[(SQLite 漏洞命中表)]
     I --> J[影响面报告页]
     J --> K[按项目 组件 漏洞 严重级别筛选]
@@ -79,25 +79,25 @@ flowchart TD
 | 运行时可达性分析（漏洞代码是否真的被调用） | 需要调用图分析，工作量大，留作后续扩展 |
 | 私有仓库 / 远程仓库扫描 | 只扫描本地目录，不接 GitHub / GitLab API |
 | 模型调用与 AI 自动修复 | 不依赖外部模型，保证离线可用 |
-| 多生态全覆盖 | MVP 只做 npm 与 pip 两种 |
+| 非包管理生态与私有源全覆盖 | 内置 16 个 OSV 包管理生态，但不覆盖 OSV 之外的非包管理生态、私有仓库与私有源 |
 | 自研漏洞扫描引擎与漏洞数据采集 | 复用 OSV 数据与 CycloneDX 标准，价值在聚合与报告 |
 | 定时扫描与告警推送 | 手动触发扫描即可 |
 
 ## 6. MVP 验收标准
 
 - 接入 2 个以上本地项目（至少 1 个 npm、1 个 pip），能生成 SBOM 并入库
-- 用本地 OSV 快照能匹配出至少一条真实漏洞记录
+- 用本地 OSV 数据能匹配出至少一条真实漏洞记录
 - 报告页能按项目、组件、漏洞三个维度筛选，重新打开应用后数据仍在
 
 ## 7. 非功能需求
 
 | 类别 | 要求 |
 | --- | --- |
-| 离线 | 漏洞匹配只读本地 OSV 快照与索引，扫描与看报告不访问外网 |
+| 离线 | 漏洞匹配只读本地 OSV SQLite 数据文件，扫描与看报告不访问外网 |
 | 性能 | 单个项目的扫描在本地秒级完成（后台执行，不阻塞界面）；报告页筛选响应在 1 秒内 |
 | 数据准确 | 组件版本取自 lockfile，不猜测范围版本；命中的漏洞保留 OSV ID 与来源链接 |
 | 可追溯 | 每次扫描生成一条快照记录，报告可回看历史 |
-| 部署 | 单机运行：纯 Go + MyGO 桌面应用 + SQLite，单个 exe、不监听端口，无需外部服务；OSV 数据只在 `index fetch / update` 时联网获取 |
+| 部署 | 单机运行：纯 Go + MyGO 桌面应用 + SQLite，单个 exe、不监听端口，无需外部服务；OSV 数据只在 `index update` 时联网获取 |
 
 ## 8. 边界与数据约束
 
@@ -106,7 +106,7 @@ flowchart TD
 | 支持的依赖声明 | npm：`package-lock.json`、`pnpm-lock.yaml`；pip：`requirements.txt`（精确固定版本）、`uv.lock`、`pyproject.toml`；Maven：`pom.xml`（仅直接依赖，尽力解析属性/parent/dependencyManagement，不做传递依赖与 BOM import）；Go：`go.mod` require（含 indirect，不执行 replace）；crates.io：`Cargo.lock`；RubyGems：`Gemfile.lock` GEM specs；Packagist：`composer.lock`（packages + packages-dev）；NuGet：`packages.lock.json` / `packages.config`；Hex：`mix.lock`；Pub：`pubspec.lock`；SwiftURL：`Package.resolved`；GitHub Actions：`.github/workflows/*.yml|yaml` 的 `uses`；CRAN：`renv.lock`；Hackage：`cabal.project.freeze`；opam：`opam.locked` / `*.opam.locked` / `opam.lock`；Julia：`Manifest.toml` |
 | 版本匹配 | 只按 lockfile 中的精确版本匹配，不猜范围版本 |
 | 生态标识 | 使用生态注册表 id 与 OSV 生态名：`npm`、`PyPI`、`Maven`、`Go`、`crates.io`、`RubyGems`、`Packagist`（匹配带源前缀 `Packagist:*`）、`NuGet`、`Hex`、`Pub`、`SwiftURL`、`GitHub Actions`、`CRAN`、`Hackage`、`opam`、`Julia` |
-| 漏洞数据 | 每个生态一份紧凑 SQLite 索引（`data/osv-index/<id>.sqlite`）与原始快照（`data/osv-snapshot/<OSVName>/`）；`index update` 默认流式增量同步并保留水位线，满 7 天或全量选项做完整 CSV diff；withdrawn 记录不写入索引 |
+| 漏洞数据 | 每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，`meta + records + vulns`，`format_version=2`）；`index update` 默认把 `modified_id.csv` 插入临时表与 `records` 集合同构对比，流式增量（水位线取 `MAX(records.modified)`），满 7 天或全量选项做完整 CSV diff；withdrawn 记录写入 `records` 但不生成 `vulns` 行 |
 | 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
 | 项目去重 | 同一本地路径只保存一个项目 |
 | 严重级别 | 取 OSV 记录中的 severity / CVSS，缺失标「未知」 |
@@ -116,7 +116,7 @@ flowchart TD
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
-| OSV 快照体积大 | 本地存储与加载慢 | 运行期按需拉取全部内置生态的快照，每个生态编译为独立的紧凑 SQLite 索引（按包名查询，实测 npm 约 70 MB、PyPI 约 34 MB，含 file_state 与 osv_id 索引）；之后用 modified_id.csv 做流式增量，定期全量对比 |
+| OSV 数据体积大 | 本地存储与加载慢 | 每个生态一个 SQLite 单文件，原始记录与匹配行同库；增量只拉 CSV 头部与变动条目，不重复下载全量 |
 | pnpm-lock.yaml 格式版本差异 | 解析失败 | 支持 lockfileVersion 6 / 9 的常见格式，解析失败给明确错误 |
 | requirements.txt 未锁精确版本 | 无法精确匹配 | 提示用户先锁定版本（pip freeze / pip-compile），MVP 不做依赖解析 |
 | 漏洞记录缺 CVSS | 无法排序 | 标「未知」，不影响展示 |

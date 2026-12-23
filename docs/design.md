@@ -18,13 +18,12 @@ flowchart LR
     Service --> Report[internal/report 影响面聚合]
     Service --> Store[数据层 internal/store]
     Store --> DB[(SQLite data/sbom_impact.db)]
-    OSV --> Index[(本地 OSV 索引 data/osv-index)]
-    OSV -.索引缺失回退.-> Snapshot[(OSV 原始快照 data/osv-snapshot)]
+    OSV --> OSVData[(本地 OSV 数据 data/osv/<id>.sqlite)]
 ```
 
 - 桌面端：纯 Go + MyGO 单进程应用，无 cgo。默认用 MyGO 原生 UI 直接绘制四个页面（项目、影响面报告、快照历史、漏洞库）；`--webview` 可选嵌入早期 Vue 前端，走 MyGO 的 `mygo` 与 `api` 自定义协议，不监听端口。
 - 服务层与逻辑层：原生 UI 与接口层共用 `internal/service`，项目添加、扫描、删除和报告查询对两种界面行为一致；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
-- 数据层：SQLite 存项目、快照、漏洞命中；本地 OSV 快照目录只读；每个生态的紧凑索引由 `index fetch / build / update / list` 管理，`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
+- 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，同时存原始记录与匹配用漏洞行），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
 - 不依赖外部服务，扫描与查看报告全程离线。
 
 ## 2. 模块划分
@@ -36,7 +35,7 @@ flowchart LR
 | 项目列表 | `internal/nativeui` 项目页 | `/` | 项目卡片、添加项目、异步扫描、删除确认、显示最近扫描状态 |
 | 影响面报告 | `internal/nativeui` 报告页 | `/report` | 汇总数字、按项目/严重级别/OSV ID/组件筛选、漏洞详情展开、升级建议 |
 | 快照历史 | `internal/nativeui` 快照页 | `/projects/:id/snapshots` | 单个项目的扫描历史与每次快照的漏洞数 |
-| 漏洞库（数据 / 索引） | `internal/nativeui` 漏洞库页 | —（仅原生 UI） | 列出全部内置生态的快照/索引状态，下载快照、构建索引、一键更新与进度/错误提示 |
+| 漏洞库 | `internal/nativeui` 漏洞库页 | —（仅原生 UI） | 列出全部内置生态的 OSV 单文件状态（就绪 / 未准备）、记录数、文件大小，单行更新、一键更新与进度/错误提示 |
 
 原生 UI 的三个列表（项目、漏洞、快照）都用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 执行并在切页/关窗时丢弃回调；漏洞库页同步任务同样在 goroutine 执行并禁用重入。
 
@@ -44,13 +43,13 @@ flowchart LR
 
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
-| 窗口入口 | `desktop/main.go` | 默认打开原生 UI 窗口；`--webview` 注册 `mygo` 静态资源与 `api` 协议处理器；`index` 子命令提供 fetch / build / update / list |
+| 窗口入口 | `desktop/main.go` | 默认打开原生 UI 窗口；`--webview` 注册 `mygo` 静态资源与 `api` 协议处理器；`index` 子命令提供 update / list |
 | 界面层 | `desktop/internal/nativeui/` | MyGO 原生 UI 四页、筛选防抖、异步扫描状态与回调保护、漏洞库状态与后台同步 |
 | 接口层（可选） | `desktop/internal/api/` | 接收 `/api/v1` 请求、参数校验、调用服务层、返回 JSON |
 | 服务层 | `desktop/internal/service/` | 项目添加/扫描/删除，原生 UI 与接口层共用 |
 | 逻辑层 | `desktop/internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
 | 数据层 | `desktop/internal/store/` | SQLite 表读写（modernc.org/sqlite，旧 ecosystem CHECK 自动迁移） |
-| 索引构建与同步 | `desktop/internal/osvindex/`、`internal/osv/index.go`、`fetch.go`、`update.go`、`cmd/osvindex/` | 快照下载、全量建索引、流式增量/全量 diff 同步、状态查询 |
+| 漏洞库同步 | `desktop/internal/osvindex/`、`internal/osv/fetch.go`、`index.go`、`update.go`、`cmd/osvindex/` | 下载 all.zip、写单文件 `records + vulns + meta`、集合同构 CSV 增量/全量 diff、状态查询 |
 
 早期版本的 `backend/`（Python FastAPI）与 `frontend/`（Vue 3 + Vite）保留：前者作为接口与匹配逻辑的对照参考，后者由 `desktop/scripts/build.ps1` 构建并嵌入 `--webview` 模式。
 
@@ -60,9 +59,9 @@ flowchart LR
 | --- | --- | --- |
 | ecosystem | `desktop/internal/ecosystem/` | 生态组件接口与注册表（`Register / Get / All`）；16 个生态解析器（npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia）；名称归一化、版本比较、PURL |
 | sbom | `desktop/internal/sbom/sbom.go` | 调用注册表生态组件的 `Parse` 并转换为 CycloneDX components |
-| osv | `desktop/internal/osv/osv.go` | 读取本地 OSV 紧凑 SQLite 索引（优先）或回退扫描原始 JSON 快照，按生态与包名查询，按版本范围判断是否命中；跳过 withdrawn 记录 |
-| osv index | `desktop/internal/osv/index.go` | 把原始 OSV 快照编译成紧凑 SQLite 索引（`meta` + `vulns` + `file_state`，`format_version=1`） |
-| osv fetch/update | `desktop/internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全解压）与单条 JSON；`modified_id.csv` 流式轻量增量、7 天全量 diff、`--force` 全量重建 |
+| osv | `desktop/internal/osv/osv.go` | 读取该生态本地 OSV SQLite 文件 `vulns` 表，按生态与包名查询，按版本范围判断是否命中；withdrawn 记录无 `vulns` 行，不参与匹配 |
+| osv schema | `desktop/internal/osv/index.go` | 单文件 schema（`meta` + `records` + `vulns`，`format_version=2`）与 OSV 记录到索引行的转换 |
+| osv fetch/update | `desktop/internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全校验、不落盘解压）；把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 做集合同构对比；流式轻量增量、7 天全量 diff、`--force` 全量单事务写入 |
 | severity | `desktop/internal/osv/severity.go` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
 | report | `desktop/internal/report/report.go` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
 
@@ -145,18 +144,18 @@ erDiagram
 
 设计取舍：组件不单独建表，直接存进快照的 `components_json`，把表数量控制在 3 张；影响面查询时从最新快照解析 JSON 并关联命中记录。
 
-### 3.3 OSV 紧凑索引（`data/osv-index/<id>.sqlite`）
+### 3.3 OSV 单文件数据库（`data/osv/<id>.sqlite`）
 
-该文件不属于业务库三张表，每个生态独立一份，`format_version=1` 保持不变：
+该文件不属于业务库三张表，每个生态独立一份，`format_version=2`：
 
 | 对象 | 结构 | 说明 |
 | --- | --- | --- |
-| `meta` | `key TEXT PRIMARY KEY, value TEXT` | `format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`watermark`（最大已处理 modified 时间）、`full_diff_at` |
-| `vulns` | `pkg, osv_id, entry`（主键 `pkg, osv_id`） | `entry` 为紧凑 JSON（`s/sev/u/r/v`）；跳过 withdrawn 非空记录 |
-| `file_state` | `id TEXT PRIMARY KEY, modified TEXT` | 上次同步时每个 OSV ID 的 modified 时间，用于全量 diff 与增量状态 |
+| `meta` | `key TEXT PRIMARY KEY, value TEXT` | `format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`；水位线由 `MAX(records.modified)` 派生，不存入 meta |
+| `records` | `id TEXT PRIMARY KEY, modified TEXT NOT NULL, raw BLOB NOT NULL` | 原始 OSV JSON 字节与 modified 时间；与 `modified_id.csv` 同构；withdrawn 记录也写入，但不生成 `vulns` 行 |
+| `vulns` | `pkg, osv_id, entry`（主键 `pkg, osv_id`） | `entry` 为紧凑 JSON（`s/sev/u/r/v`）；仅 non-withdrawn 记录生成 |
 | 索引 | `idx_vulns_osv_id ON vulns(osv_id)` | 增量/全量 diff 按 osv_id 删旧行插新行 |
 
-同步策略：首次或 `--force` 下载 `all.zip` 全量解压并建索引，随后用完整 CSV 初始化 `file_state`（按快照中存在的文件）与 `watermark`；默认轻量增量流式读取 `modified_id.csv`，时间严格小于 `watermark` 即停，`ts >= watermark` 的记录下载单条 JSON 并替换索引行；距 `full_diff_at` 满 7 天或 `--full-diff` 走完整 CSV 全量 diff，清理本地已消失的 JSON 与索引行。
+同步策略：首次或 `--force` 下载完整 CSV 与 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta` 并原子替换文件。之后每次将 `modified_id.csv` 行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。
 
 ## 4. 核心 API 接口设计
 
@@ -254,7 +253,7 @@ erDiagram
 - 成功：直接返回 JSON 对象；列表统一用 `{"items": [...]}`。
 - 失败：`{"detail": "错误说明"}`，状态码与接口实现一致（400 / 404 / 409 / 422）。
 - 扫描失败（路径不存在、lockfile 解析失败）仍返回 200，`status: "failed"` 并带 `error`。
-- 本地 OSV 快照与索引都缺失时扫描仍返回 200，`status: "success"`、`vuln_count: 0`，`warning` 提示先准备 OSV 快照。
+- 该生态本地 OSV 数据文件缺失或不可读时扫描仍返回 200，`status: "success"`、`vuln_count: 0`，`warning` 提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
 - 时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`。
 - 影响面报告的 `summary` 只统计当前筛选结果：`projects` 为有命中的项目数，`components` 为有命中的去重组件数（项目 + 组件名 + 版本），`vulnerabilities` 为按 OSV ID 去重的漏洞数。
 
@@ -264,6 +263,6 @@ erDiagram
 2. 每次扫描新增一条快照，旧快照保留，历史可回看。
 3. 桌面应用为纯 Go + MyGO 单进程，不监听端口；默认原生 UI，WebView 为可选形态；扫描在后台 goroutine 执行并写入快照，MVP 不做任务队列。
 4. 同一路径重复添加返回 409，不重复建项目。
-5. OSV 快照目录只读，缺失时报告接口返回空并提示先准备快照；紧凑索引由 `index build/update` 生成，匹配时优先读索引、缺失时回退原始快照。
-6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值、索引文件名与 API 契约不变。
-7. `index update` 默认轻量增量（流式 CSV 早停 + watermark），周期 7 天全量 diff 兜底；withdrawn 非空记录不写入索引也不参与匹配。
+5. 每个生态只维护一个 OSV SQLite 文件（`records + vulns + meta`），匹配直接读 `vulns`，缺文件时返回空并提示先更新漏洞库。
+6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值、文件名与 API 契约不变。
+7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
