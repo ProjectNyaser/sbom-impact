@@ -25,8 +25,7 @@ CREATE TABLE meta (
 
 CREATE TABLE records (
     id TEXT PRIMARY KEY,
-    modified TEXT NOT NULL,
-    raw BLOB NOT NULL
+    modified TEXT NOT NULL
 );
 
 CREATE TABLE vulns (

@@ -118,37 +118,25 @@ func (s *updateServerState) recordHits(id string) int {
 	return s.recordRequests[id]
 }
 
-func dataRecords(t *testing.T, dir, ecosystemID string) map[string]struct {
-	modified  string
-	withdrawn bool
-} {
+func dataRecords(t *testing.T, dir, ecosystemID string) map[string]string {
 	t.Helper()
 	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(filepath.Join(dir, ecosystemID+".sqlite")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query("SELECT id, modified, raw FROM records")
+	rows, err := db.Query("SELECT id, modified FROM records")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	out := map[string]struct {
-		modified  string
-		withdrawn bool
-	}{}
+	out := map[string]string{}
 	for rows.Next() {
 		var id, modified string
-		var raw []byte
-		if err := rows.Scan(&id, &modified, &raw); err != nil {
+		if err := rows.Scan(&id, &modified); err != nil {
 			t.Fatal(err)
 		}
-		var record map[string]any
-		_ = json.Unmarshal(raw, &record)
-		out[id] = struct {
-			modified  string
-			withdrawn bool
-		}{modified: modified, withdrawn: recordWithdrawn(record)}
+		out[id] = modified
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -214,14 +202,10 @@ func TestUpdateFullWritesRecordsVulnsMetaAndStoresWithdrawn(t *testing.T) {
 		t.Fatalf("status: %+v", status)
 	}
 	records := dataRecords(t, dir, "maven")
-	if len(records) != 3 || records["GHSA-live"].modified != "2026-01-03T00:00:00Z" || records["GHSA-dead"].modified != "2026-01-02T00:00:00Z" {
+	if len(records) != 3 || records["GHSA-live"] != "2026-01-03T00:00:00Z" || records["GHSA-dead"] != "2026-01-02T00:00:00Z" {
 		t.Fatalf("records: %+v", records)
 	}
-	if !records["GHSA-dead"].withdrawn {
-		t.Fatal("withdrawn record must still be stored in records")
-	}
-	vulns := dataOsvIDs(t, dir, "maven")
-	if len(vulns) != 1 || vulns["GHSA-live"] != 1 {
+	if vulns := dataOsvIDs(t, dir, "maven"); len(vulns) != 1 || vulns["GHSA-live"] != 1 {
 		t.Fatalf("vulns: %+v", vulns)
 	}
 	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(filepath.Join(dir, "maven.sqlite")))
@@ -278,7 +262,7 @@ func TestUpdateFullThenLightIncrementalAndFullDiff(t *testing.T) {
 		t.Fatal("full_diff_at not recorded")
 	}
 	records := dataRecords(t, dir, "maven")
-	if len(records) != 1 || records["GHSA-a"].modified != "2026-01-02T00:00:00Z" {
+	if len(records) != 1 || records["GHSA-a"] != "2026-01-02T00:00:00Z" {
 		t.Fatalf("records after full: %+v", records)
 	}
 
@@ -309,7 +293,7 @@ func TestUpdateFullThenLightIncrementalAndFullDiff(t *testing.T) {
 		t.Fatalf("incremental output: %s", out.String())
 	}
 	records = dataRecords(t, dir, "maven")
-	if len(records) != 3 || records["GHSA-a"].modified != "2026-01-02T12:00:00Z" || records["GHSA-new"].modified != "2026-01-03T00:00:00Z" || records["GHSA-edge"].modified != "2026-01-02T00:00:00Z" {
+	if len(records) != 3 || records["GHSA-a"] != "2026-01-02T12:00:00Z" || records["GHSA-new"] != "2026-01-03T00:00:00Z" || records["GHSA-edge"] != "2026-01-02T00:00:00Z" {
 		t.Fatalf("records after incremental: %+v", records)
 	}
 	vulns := dataOsvIDs(t, dir, "maven")
@@ -362,7 +346,7 @@ func TestUpdateFullThenLightIncrementalAndFullDiff(t *testing.T) {
 	if _, exists := records["GHSA-a"]; exists {
 		t.Fatalf("removed record still present: %+v", records)
 	}
-	if records["GHSA-ghost"].modified != "2026-01-01T00:00:00Z" {
+	if records["GHSA-ghost"] != "2026-01-01T00:00:00Z" {
 		t.Fatalf("ghost record: %+v", records)
 	}
 	if vulns := dataOsvIDs(t, dir, "maven"); vulns["GHSA-a"] != 0 || vulns["GHSA-ghost"] != 1 {
@@ -382,7 +366,7 @@ func TestUpdateFullThenLightIncrementalAndFullDiff(t *testing.T) {
 		t.Fatalf("withdrawn result: %+v", wd)
 	}
 	records = dataRecords(t, dir, "maven")
-	if !records["GHSA-edge"].withdrawn || records["GHSA-edge"].modified != "2026-01-05T00:00:00Z" {
+	if records["GHSA-edge"] != "2026-01-05T00:00:00Z" {
 		t.Fatalf("withdrawn record should stay in records: %+v", records)
 	}
 	if vulns := dataOsvIDs(t, dir, "maven"); vulns["GHSA-edge"] != 0 {
@@ -412,7 +396,7 @@ func TestUpdateFullThenLightIncrementalAndFullDiff(t *testing.T) {
 		t.Fatalf("forced result: %+v all=%d", forced, state.allCount())
 	}
 	records = dataRecords(t, dir, "maven")
-	if len(records) != 1 || records["GHSA-a"].modified != "2026-01-06T00:00:00Z" {
+	if len(records) != 1 || records["GHSA-a"] != "2026-01-06T00:00:00Z" {
 		t.Fatalf("records after force: %+v", records)
 	}
 	if got, _ := maxModified(DataPath("maven")); got != "2026-01-06T00:00:00Z" {
@@ -629,4 +613,64 @@ func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		resp.Body = &countingReadCloser{r: resp.Body, c: resp.Body, n: t.read}
 	}
 	return resp, nil
+}
+
+func TestVersion2FileIsUnpreparedAndUpdateRebuildsV3(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	path := filepath.Join(dir, "maven.sqlite")
+	db, err := sql.Open("sqlite", sqliteWritableDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL, raw BLOB NOT NULL);
+		CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
+		INSERT INTO meta (key, value) VALUES ('format_version', '2'), ('record_count', '1');
+		INSERT INTO records (id, modified, raw) VALUES ('GHSA-old', '2026-01-01T00:00:00Z', '{}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	if DataAvailable("maven") {
+		t.Fatal("format_version=2 file must be treated as unprepared")
+	}
+	if status := DataStatusFor("maven"); status.Readable {
+		t.Fatalf("v2 status should not be readable: %+v", status)
+	}
+
+	record := mavenRecordJSON(t, "GHSA-new", "2.0", "")
+	zip := makeZipBytes(t, map[string]string{"GHSA-new.json": string(record)})
+	state := &updateServerState{
+		csv:     "2026-01-02T00:00:00Z,GHSA-new\n",
+		records: map[string][]byte{"GHSA-new": record},
+		allZip:  zip,
+	}
+	server := httptest.NewServer(state)
+	defer server.Close()
+	res, err := UpdateEcosystem("maven", UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mode != "full" || res.Records != 1 || state.allCount() != 1 {
+		t.Fatalf("v2 should trigger full rebuild: %+v all=%d", res, state.allCount())
+	}
+	if !DataAvailable("maven") {
+		t.Fatal("rebuilt file should be v3 and available")
+	}
+	records := dataRecords(t, dir, "maven")
+	if len(records) != 1 || records["GHSA-new"] != "2026-01-02T00:00:00Z" {
+		t.Fatalf("rebuilt records: %+v", records)
+	}
+	check, err := sql.Open("sqlite", sqliteReadOnlyDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Close()
+	var version string
+	if err := check.QueryRow("SELECT value FROM meta WHERE key = 'format_version'").Scan(&version); err != nil || version != "3" {
+		t.Fatalf("format_version=%q err=%v", version, err)
+	}
 }

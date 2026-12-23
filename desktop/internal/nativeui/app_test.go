@@ -28,7 +28,7 @@ func writeNativeIndex(t *testing.T, path, ecosystem string, entries map[string]m
 	defer db.Close()
 	if _, err := db.Exec(`
 		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-		CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL, raw BLOB NOT NULL);
+		CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL);
 		CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
 		CREATE INDEX idx_vulns_osv_id ON vulns(osv_id);
 	`); err != nil {
@@ -48,12 +48,12 @@ func writeNativeIndex(t *testing.T, path, ecosystem string, entries map[string]m
 		recordIDs[ids[pkg]] = true
 	}
 	for id := range recordIDs {
-		if _, err := db.Exec("INSERT INTO records (id, modified, raw) VALUES (?, ?, ?)", id, "2026-01-01T00:00:00Z", []byte("{}")); err != nil {
+		if _, err := db.Exec("INSERT INTO records (id, modified) VALUES (?, ?)", id, "2026-01-01T00:00:00Z"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for key, value := range map[string]string{
-		"format_version": "2",
+		"format_version": "3",
 		"ecosystem":      ecosystem,
 		"record_count":   fmt.Sprint(len(recordIDs)),
 		"entry_count":    fmt.Sprint(len(entries)),

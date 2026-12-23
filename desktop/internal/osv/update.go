@@ -406,6 +406,11 @@ func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer,
 		cleanup()
 		return UpdateResult{}, err
 	}
+	if _, err := db.Exec("VACUUM"); err != nil {
+		db.Close()
+		cleanup()
+		return UpdateResult{}, err
+	}
 	if err := db.Close(); err != nil {
 		cleanup()
 		return UpdateResult{}, err
@@ -443,7 +448,7 @@ func importAllZip(db *sql.DB, ecosystemID, zipPath string, remote map[string]str
 		return 0, 0, 0, 0, err
 	}
 	defer tx.Rollback()
-	recStmt, err := tx.Prepare("INSERT OR REPLACE INTO records (id, modified, raw) VALUES (?, ?, ?)")
+	recStmt, err := tx.Prepare("INSERT OR REPLACE INTO records (id, modified) VALUES (?, ?)")
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
@@ -484,7 +489,7 @@ func importAllZip(db *sql.DB, ecosystemID, zipPath string, remote map[string]str
 		if rowsErr != nil {
 			return 0, 0, 0, 0, rowsErr
 		}
-		if _, err := recStmt.Exec(osvID, remote[osvID], raw); err != nil {
+		if _, err := recStmt.Exec(osvID, remote[osvID]); err != nil {
 			return 0, 0, 0, 0, err
 		}
 		records++
@@ -709,8 +714,9 @@ func applyChanges(db *sql.DB, ecosystemID string, downloaded []downloadedRecord,
 	return added, updated, removed, records, nil
 }
 
-// upsertRecord stores the raw record (even when withdrawn), replaces its vuln
-// rows for non-withdrawn records, and reports whether the record is new.
+// upsertRecord stores the record (even when withdrawn) in records, replaces
+// its vuln rows for non-withdrawn records, and reports whether the record is
+// new. Raw JSON is not kept.
 func upsertRecord(tx *sql.Tx, ecosystemID string, item downloadedRecord) (kind string, err error) {
 	osvID, _ := item.record["id"].(string)
 	if osvID == "" {
@@ -720,7 +726,7 @@ func upsertRecord(tx *sql.Tx, ecosystemID string, item downloadedRecord) (kind s
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec("INSERT OR REPLACE INTO records (id, modified, raw) VALUES (?, ?, ?)", item.csvID, item.modified, item.raw); err != nil {
+	if _, err := tx.Exec("INSERT OR REPLACE INTO records (id, modified) VALUES (?, ?)", item.csvID, item.modified); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec("DELETE FROM vulns WHERE osv_id IN (?, ?)", osvID, item.csvID); err != nil {

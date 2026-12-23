@@ -18,7 +18,7 @@ import (
 	"sbom-impact/desktop/internal/sbom"
 )
 
-const IndexFormatVersion = "2"
+const IndexFormatVersion = "3"
 
 func DataRoot() string { return paths.DataRoot() }
 

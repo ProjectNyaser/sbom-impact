@@ -2,7 +2,6 @@ package osv
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,10 +148,14 @@ func writeTestData(t *testing.T, ecosystemID, outPath string, records []map[stri
 		t.Fatalf("unknown ecosystem %s", ecosystemID)
 	}
 	entryCount := 0
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
 	for _, record := range records {
 		id, _ := record["id"].(string)
-		raw, _ := json.Marshal(record)
-		if _, err := db.Exec("INSERT INTO records (id, modified, raw) VALUES (?, ?, ?)", id, "2026-01-01T00:00:00Z", raw); err != nil {
+		if _, err := tx.Exec("INSERT INTO records (id, modified) VALUES (?, ?)", id, "2026-01-01T00:00:00Z"); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := recordRows(ecosystemID, record, id)
@@ -160,7 +163,7 @@ func writeTestData(t *testing.T, ecosystemID, outPath string, records []map[stri
 			t.Fatal(err)
 		}
 		for _, row := range rows {
-			if _, err := db.Exec("INSERT OR REPLACE INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", row[0], row[1], row[2]); err != nil {
+			if _, err := tx.Exec("INSERT OR REPLACE INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)", row[0], row[1], row[2]); err != nil {
 				t.Fatal(err)
 			}
 			entryCount++
@@ -174,9 +177,12 @@ func writeTestData(t *testing.T, ecosystemID, outPath string, records []map[stri
 		"entry_count":    fmt.Sprint(entryCount),
 	}
 	for key, value := range meta {
-		if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }
 

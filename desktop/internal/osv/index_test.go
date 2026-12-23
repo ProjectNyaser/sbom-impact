@@ -24,7 +24,7 @@ func TestDataStatusReportsSingleFileCounts(t *testing.T) {
 	}
 }
 
-func TestDataSchemaVersion2AndNoWatermarkMeta(t *testing.T) {
+func TestDataSchemaVersion3AndNoWatermarkMeta(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("OSV_DATA_DIR", dir)
 	writeTestData(t, "npm", filepath.Join(dir, "npm.sqlite"), []map[string]any{lodashRecord()})
@@ -51,14 +51,34 @@ func TestDataSchemaVersion2AndNoWatermarkMeta(t *testing.T) {
 			t.Fatalf("missing table %s in %v", want, tables)
 		}
 	}
-	if tables["file_state"] {
-		t.Fatalf("old file_state table should not exist: %v", tables)
+	if tables["file_state"] || tables["raw_chunks"] {
+		t.Fatalf("old tables should not exist: %v", tables)
+	}
+	columnRows, err := db.Query("PRAGMA table_info(records)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := map[string]bool{}
+	for columnRows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull, pk int
+		var dflt any
+		if err := columnRows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			columnRows.Close()
+			t.Fatal(err)
+		}
+		columns[name] = true
+	}
+	columnRows.Close()
+	if !columns["id"] || !columns["modified"] || columns["raw"] {
+		t.Fatalf("records columns: %v", columns)
 	}
 	var version string
 	if err := db.QueryRow("SELECT value FROM meta WHERE key = 'format_version'").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "2" || IndexFormatVersion != "2" {
+	if version != "3" || IndexFormatVersion != "3" {
 		t.Fatalf("format_version = %q", version)
 	}
 	var watermark int
