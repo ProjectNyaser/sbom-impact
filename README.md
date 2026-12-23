@@ -55,20 +55,17 @@ sbom-impact/
 
 ## 启动命令
 
-先 dot-source `E:\Hanako\Workspace\.agents\agent-profile.ps1` 激活 node / pnpm / uv。
+依赖：Python 3.11+ 与 uv、Node.js 20+ 与 pnpm。以下命令在仓库根目录执行。
 
 ```powershell
-# 0) 每个新终端先激活环境
-. E:\Hanako\Workspace\.agents\agent-profile.ps1
-
 # 1) 一次性：用本地 OSV 快照生成紧凑索引（npm 约 4–5 分钟，PyPI 约 30 秒）
-$env:OSV_SNAPSHOT_DIR = 'E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot'
+#    快照默认放在仓库根目录的 data/osv-snapshot（npm/ 与 PyPI/ 两个子目录）；
+#    放在其他位置时先设置环境变量：$env:OSV_SNAPSHOT_DIR = 'data/osv-snapshot'
 cd backend
 uv sync
 uv run python scripts/build_osv_index.py
 
 # 2) 后端（127.0.0.1:8000，单独开一个终端）
-$env:OSV_SNAPSHOT_DIR = 'E:\Hanako\Workspace\Projects\sbom-impact\data\osv-snapshot'
 cd backend
 uv run uvicorn app.main:app --reload
 
