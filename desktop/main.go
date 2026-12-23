@@ -1,13 +1,14 @@
 // Command sbom-impact is the MyGO desktop app. By default it opens a window
 // drawn by MyGO's native ui package (no webview, no listening port). With
 // -webview it embeds the early Vue frontend, serves it over the mygo scheme
-// and serves /api/v1 over the api scheme. The `index` subcommand builds the
-// compact OSV SQLite index.
+// and serves /api/v1 over the api scheme. The `index` subcommand fetches OSV
+// snapshots and builds the compact SQLite index.
 //
-// scripts/build.ps1 compiles this package twice: sbom-impact.exe for the
-// windowed app (Windows GUI subsystem, no console window) and
-// sbom-impact-cli.exe for the console build that the index subcommands run
-// from.
+// One console-subsystem executable serves both: the index subcommands print
+// and return exit codes like any CLI tool, while the window mode hides the
+// console window Windows created when the process was started without a
+// terminal (for example a double-click in Explorer) and leaves a terminal's
+// own console alone.
 package main
 
 import (
@@ -30,9 +31,9 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "index" {
-		attachParentConsole()
 		os.Exit(osvindex.Run(os.Args[2:], os.Stdout))
 	}
+	hideOwnConsole()
 	webviewMode := flag.Bool("webview", false, "show the embedded web frontend in a webview instead of the native UI")
 	flag.Parse()
 

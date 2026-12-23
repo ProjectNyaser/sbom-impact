@@ -107,7 +107,7 @@ flowchart TB
 - **界面模块**：MyGO 原生 UI 四个页面（`desktop/internal/nativeui/`）：项目列表、影响面报告、快照历史、漏洞库（数据 / 索引）；项目、漏洞、快照三类列表用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调。漏洞库页列出全部内置生态的快照/索引状态，提供「下载快照」「构建索引」「一键更新」与「刷新状态」，任务在 goroutine 中执行、显示进度、禁用重入、完成后刷新；无可用索引时项目页显示提示与跳转按钮。可选的 WebView 模式通过 `api` 自定义协议访问 `/api/v1`。
 - **服务与接口层**：`internal/service/` 负责项目添加（从注册表校验生态）、扫描、删除，原生 UI 与接口层共用；`internal/api/` 提供与接口契约一致的 `/api/v1` 七个接口（`--webview` 模式）。
 - **逻辑层**：`internal/ecosystem/` 注册表与 16 个生态组件（解析、规范化、版本比较、PURL）；`internal/sbom/` 调用注册表生态组件生成 SBOM；`internal/osv/` 负责漏洞匹配、严重级别、索引构建、快照下载、流式增量与周期全量 diff；`internal/report/` 负责影响面聚合。
-- **数据层与索引 CLI**：`internal/store/` 通过 `modernc.org/sqlite` 读写项目、快照、漏洞命中三张表，并在打开旧库时自动迁移 npm/pypi CHECK 约束；`internal/osvindex/` 与 `cmd/osvindex/` 实现 `index fetch / build / update / list`（与 `sbom-impact-cli.exe` 等价，同一入口编译的控制台版）。
+- **数据层与索引 CLI**：`internal/store/` 通过 `modernc.org/sqlite` 读写项目、快照、漏洞命中三张表，并在打开旧库时自动迁移 npm/pypi CHECK 约束；`internal/osvindex/` 与 `cmd/osvindex/` 实现 `index fetch / build / update / list`（与 `sbom-impact.exe` 等价，同一入口编译的控制台版）。
 
 ## 4.3 数据库表结构设计
 
@@ -250,7 +250,7 @@ WebView 模式经 MyGO 的 `api` 自定义协议提供以下接口（路径前�
 ## 6.1 运行环境要求
 
 - **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；`desktop/scripts/build.ps1` 为 PowerShell 脚本
-- **运行环境**：预构建的 `sbom-impact.exe` 直接运行，不需要安装 Go、Node.js 或其他运行时；同目录的 `sbom-impact-cli.exe` 是同一入口的控制台版本，供 `index` 子命令使用；从源码构建（执行 `build.ps1`，会重建嵌入的前端资源并编译两个 exe）需要 Go 1.27 及以上（实测 1.27.5）、Node.js 20+ 与 pnpm
+- **运行环境**：预构建的单个 `sbom-impact.exe` 直接运行，不需要安装 Go、Node.js 或其他运行时；同一个可执行文件带 `index` 子命令时是普通控制台程序，不带子命令时打开窗口并释放系统为它独立创建的控制台窗口；从源码构建（执行 `build.ps1`，会重建嵌入的前端资源并编译 exe）需要 Go 1.27 及以上（实测 1.27.5）、Node.js 20+ 与 pnpm
 - **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态拉取快照与增量，快照目录为 `data/osv-snapshot/<OSVName>/`，紧凑索引为 `data/osv-index/<id>.sqlite`，均为本地读写、扫描时不联网
 - **图形环境**：默认原生 UI 由 MyGO 直接绘制，不依赖浏览器或 WebView；`--webview` 模式在 Windows 上依赖系统 WebView2 Runtime
@@ -264,25 +264,25 @@ WebView 模式经 MyGO 的 `api` 自定义协议提供以下接口（路径前�
 git clone https://github.com/ProjectNyaser/sbom-impact.git
 cd sbom-impact
 
-# 2. 可选：从源码构建（嵌入前端资源并编译两个 exe：desktop/dist/sbom-impact.exe 与 sbom-impact-cli.exe）
+# 2. 可选：从源码构建（嵌入前端资源并编译 exe，输出 desktop/dist/sbom-impact.exe）
 #    需要 Go 1.27+、Node.js 20+ 与 pnpm；直接使用预构建 exe 可跳过此步
 pwsh -File desktop/scripts/build.ps1
 
 # 3. 准备本地 OSV 数据（默认目录 data/osv-snapshot 与 data/osv-index）
 #    全量下载全部内置生态的快照并建索引（约 350 MB，耗时取决于网络）
-desktop\dist\sbom-impact-cli.exe index fetch --ecosystem all
-desktop\dist\sbom-impact-cli.exe index build --ecosystem all
+desktop\dist\sbom-impact.exe index fetch --ecosystem all
+desktop\dist\sbom-impact.exe index build --ecosystem all
 
 #    或只准备某个生态
-desktop\dist\sbom-impact-cli.exe index fetch --ecosystem maven,go,crates.io
-desktop\dist\sbom-impact-cli.exe index build --ecosystem maven,go,crates.io
+desktop\dist\sbom-impact.exe index fetch --ecosystem maven,go,crates.io
+desktop\dist\sbom-impact.exe index build --ecosystem maven,go,crates.io
 
 #    之后日常增量更新：默认轻量增量（流式读 modified_id.csv 到水位线早停），
 #    距上次全量对比满 7 天自动走完整 CSV diff；--force / --full 强制全量重建
-desktop\dist\sbom-impact-cli.exe index update --ecosystem all
+desktop\dist\sbom-impact.exe index update --ecosystem all
 
 #    查看各生态快照与索引状态
-desktop\dist\sbom-impact-cli.exe index list
+desktop\dist\sbom-impact.exe index list
 
 # 4. 运行（默认原生 UI，不启动 WebView、不监听端口）
 desktop\dist\sbom-impact.exe
@@ -293,7 +293,7 @@ desktop\dist\sbom-impact.exe --webview
 
 补充说明：
 
-- 两个可执行文件：`sbom-impact.exe` 是窗口程序（Windows GUI 子系统，`-ldflags "-H=windowsgui"`，双击与运行界面时不会弹出控制台窗口）；`sbom-impact-cli.exe` 是同一入口的控制台版本（控制台子系统），上面所有 `index` 子命令用后者，PowerShell 能等待它结束并捕获输出与退出码。
+- 单一可执行文件：`sbom-impact.exe` 采用控制台子系统，`index` 子命令可直接在 PowerShell 中运行、等待退出码并捕获输出；不带子命令打开原生窗口时，通过 `GetConsoleProcessList` 判断控制台是否为本进程独立所有，是则 `FreeConsole` 释放窗口（双击启动时可能短暂闪一下），从终端启动时保留该终端。
 - 桌面端测试：`cd desktop && go test ./...`；静态检查：`go vet ./...`。
 - 图形界面也提供同一套能力：第四个页签「漏洞库」列出 16 个生态的快照/索引状态，可单生态或使用「一键更新」执行增量更新，任务在后台 goroutine 运行并显示进度，完成后自动刷新。
 - 数据库路径可用环境变量 `DATABASE_URL=sqlite:///...` 覆盖；快照与索引目录可用 `OSV_SNAPSHOT_DIR` / `OSV_INDEX_DIR` 或 `--snapshot-dir` / `--index-dir` 指定；`SBOM_IMPACT_ROOT` 可显式指定仓库根目录。

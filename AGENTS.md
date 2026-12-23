@@ -25,7 +25,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
 - `internal/osv/` 匹配、严重级别、索引构建（`index.go`）、fetch（`fetch.go`）、状态（`info.go`）、增量/全量同步（`update.go`）
 - `internal/api/` 路由层（WebView 模式；与早期 FastAPI 相同的 7 个接口与返回约定）
-- `internal/osvindex/`、`cmd/osvindex/` CLI（`index fetch / build / update / list`，与 `sbom-impact-cli.exe` 等价，同一入口）
+- `internal/osvindex/`、`cmd/osvindex/` CLI（`index fetch / build / update / list`，与 `sbom-impact.exe` 等价，同一入口）
 - `internal/store/` 数据层（modernc.org/sqlite）
 - `internal/web/` 嵌入 `frontend/dist`（仅 `--webview` 使用，由 `scripts/build.ps1` 复制到 `internal/web/static/`）
 - `internal/paths/` 仓库根与数据路径解析
@@ -36,15 +36,15 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 数据准备与同步：
 
-- `desktop\dist\sbom-impact-cli.exe index fetch [--ecosystem all|id,id]`：下载 `<OSVName>/all.zip` 到 `data/osv-snapshot/<OSVName>/`；默认 all = 全部内置生态
-- `desktop\dist\sbom-impact-cli.exe index build [--ecosystem all|id,id] [--force]`：为已有快照的生态构建索引；默认 all 跳过缺快照生态并提示 fetch，显式缺快照报错
-- `desktop\dist\sbom-impact-cli.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff]`：默认轻量增量（流式读 modified_id.csv 到 watermark 停）；首次/`--force` 走 all.zip 全量；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
-- `desktop\dist\sbom-impact-cli.exe index list`：表格列出各生态快照/索引状态
+- `desktop\dist\sbom-impact.exe index fetch [--ecosystem all|id,id]`：下载 `<OSVName>/all.zip` 到 `data/osv-snapshot/<OSVName>/`；默认 all = 全部内置生态
+- `desktop\dist\sbom-impact.exe index build [--ecosystem all|id,id] [--force]`：为已有快照的生态构建索引；默认 all 跳过缺快照生态并提示 fetch，显式缺快照报错
+- `desktop\dist\sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff]`：默认轻量增量（流式读 modified_id.csv 到 watermark 停）；首次/`--force` 走 all.zip 全量；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
+- `desktop\dist\sbom-impact.exe index list`：表格列出各生态快照/索引状态
 - `--snapshot-dir` / `--index-dir` 可覆盖数据目录；`OSV_SNAPSHOT_DIR` / `OSV_INDEX_DIR` 环境变量同样有效
 
 构建与运行：
 
-- 构建：`pwsh -File desktop/scripts/build.ps1`（输出 `desktop/dist/sbom-impact.exe` 窗口版，GUI 子系统、无控制台窗口；以及 `desktop/dist/sbom-impact-cli.exe` 控制台版，`index` 子命令用后者）
+- 构建：`pwsh -File desktop/scripts/build.ps1`（输出单一 `desktop/dist/sbom-impact.exe`：`index` 子命令是控制台程序；直接运行打开窗口，并自动释放系统为它独立创建的控制台窗口）
 - 运行（默认原生 UI）：`desktop\dist\sbom-impact.exe`
 - WebView 模式（可选）：`desktop\dist\sbom-impact.exe --webview`
 - 测试：`cd desktop && go test ./...`；静态检查 `cd desktop && go vet ./...`
