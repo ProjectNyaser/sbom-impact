@@ -3,6 +3,11 @@
 // -webview it embeds the early Vue frontend, serves it over the mygo scheme
 // and serves /api/v1 over the api scheme. The `index` subcommand builds the
 // compact OSV SQLite index.
+//
+// scripts/build.ps1 compiles this package twice: sbom-impact.exe for the
+// windowed app (Windows GUI subsystem, no console window) and
+// sbom-impact-cli.exe for the console build that the index subcommands run
+// from.
 package main
 
 import (
@@ -25,6 +30,7 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "index" {
+		attachParentConsole()
 		os.Exit(osvindex.Run(os.Args[2:], os.Stdout))
 	}
 	webviewMode := flag.Bool("webview", false, "show the embedded web frontend in a webview instead of the native UI")
