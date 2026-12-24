@@ -78,6 +78,20 @@ type App struct {
 	uiCtx              *ui.Context
 }
 
+// rootContext returns the window's root UI context captured by View, falling
+// back to the caller's context when View has not run yet (as in tests that
+// only exercise helpers). Updates started from a pane use it so their
+// progress callbacks keep reaching the window after the pane unmounts.
+func (a *App) rootContext(fallback *ui.Context) *ui.Context {
+	a.ctxMu.Lock()
+	c := a.uiCtx
+	a.ctxMu.Unlock()
+	if c == nil {
+		return fallback
+	}
+	return c
+}
+
 func New(st *store.Store) *App {
 	a := &App{
 		st:              st,

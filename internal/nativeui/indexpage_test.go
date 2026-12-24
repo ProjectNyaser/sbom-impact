@@ -16,17 +16,86 @@ func TestNativeProjectEmptyDataHintJumpsToLibrary(t *testing.T) {
 	app := setupNative(t)
 	_ = os.RemoveAll(paths.DataRoot())
 	app.reloadIndex()
+
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var calls []string
+	app.updateFn = func(id string, report func(string)) error {
+		mu.Lock()
+		calls = append(calls, "update:"+id)
+		first := len(calls) == 1
+		mu.Unlock()
+		if first {
+			report("正在下载 " + id + " … 10.0/320.0 MB")
+			<-release
+		}
+		if id == "cran" {
+			if err := os.MkdirAll(paths.DataRoot(), 0o755); err != nil {
+				return err
+			}
+			writeNativeIndex(t, filepath.Join(paths.DataRoot(), "cran.sqlite"), "cran", map[string]map[string]any{
+				"lodash": {"s": "CRAN test", "sev": "high", "u": "https://example.com/cran", "r": []any{[]any{"ECOSYSTEM", []string{"i:0", "f:2.0-1"}}}},
+			})
+		}
+		return nil
+	}
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-	if !tt.HasText("本地 OSV 漏洞库尚未准备") || !tt.HasText("一键更新") || !tt.HasText("前往漏洞库") {
+	if !tt.HasText("本地 OSV 漏洞库尚未准备") || !tt.HasText("首次下载 16 个内置生态的漏洞数据约 320 MB") || !tt.HasText("一键下载漏洞数据（约 320 MB）") {
 		t.Fatalf("empty data hint missing: %q", tt.Texts())
 	}
-	if err := tt.Click("前往漏洞库"); err != nil {
+	if err := tt.Click("一键下载漏洞数据"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if app.tab.Peek() != 3 {
+		t.Fatalf("tab = %d, want library page", app.tab.Peek())
+	}
 	if !tt.HasText("一键更新") || !tt.HasText("未准备") {
 		t.Fatalf("jump to library page failed: %q", tt.Texts())
+	}
+	waitFor(t, tt, "progress text", func() bool {
+		return tt.HasText("10.0/320.0 MB")
+	})
+	if !tt.HasText("任务进行中，按钮已禁用；完成后会自动刷新状态。") {
+		t.Fatalf("busy hint missing: %q", tt.Texts())
+	}
+	// A second click while busy is ignored by startIndexOp even if the tester
+	// can reach the disabled button.
+	_ = tt.Click("一键更新")
+	close(release)
+	waitFor(t, tt, "update finished", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(calls) == len(ecosystem.All()) && !app.indexBusy.Peek()
+	})
+	mu.Lock()
+	got := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(got) != len(ecosystem.All()) {
+		t.Fatalf("update calls = %v", got)
+	}
+	seen := map[string]int{}
+	for _, c := range got {
+		seen[c]++
+	}
+	if seen["update:cran"] != 1 {
+		t.Fatalf("update calls = %v", got)
+	}
+	for _, eco := range ecosystem.All() {
+		if seen["update:"+eco.ID()] != 1 {
+			t.Fatalf("ecosystem %s updated %d times: %v", eco.ID(), seen["update:"+eco.ID()], got)
+		}
+	}
+	if app.indexReadyCount.Peek() == 0 {
+		t.Fatalf("ready count not refreshed after bootstrap update")
+	}
+	if err := tt.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("本地 OSV 漏洞库尚未准备") {
+		t.Fatalf("empty data hint still shown after update: %q", tt.Texts())
 	}
 }
 

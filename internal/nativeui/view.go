@@ -98,8 +98,14 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Show(func() bool { return a.indexReadyCount.Get() == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("本地 OSV 漏洞库尚未准备").Style(s.FontWeight(s.Semibold))
-				ui.Text("还没有任何可用的生态漏洞库，扫描不会匹配到漏洞。请先到「漏洞库」一键更新。").Style(mutedStyle)
-				ui.PrimaryButton("前往漏洞库").OnClick(func() { a.tab.Set(3) })
+				ui.Text("还没有任何可用的生态漏洞库，扫描不会匹配到漏洞。首次下载 16 个内置生态的漏洞数据约 320 MB，下载后可离线使用。").Style(mutedStyle)
+				ui.PrimaryButton("一键下载漏洞数据（约 320 MB）").
+					Label("一键下载漏洞数据").
+					Disabled(func() bool { return a.indexBusy.Get() }).
+					OnClick(func() {
+						a.tab.Set(3)
+						a.startIndexUpdate(a.rootContext(c))
+					})
 			})
 		})
 
