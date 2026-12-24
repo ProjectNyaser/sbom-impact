@@ -73,7 +73,6 @@ sbom-impact/
 │   ├── nativeui/        # 原生 UI：项目、报告、快照历史、漏洞库
 │   ├── osvindex/        # index 子命令逻辑（update / list）
 │   ├── paths/           # 仓库根与数据路径解析
-├── scripts/build.ps1
 ├── data/                # SQLite 数据库与各生态 OSV 数据（不入库）
 └── dist/                # 构建产物 sbom-impact.exe（不入库）
 ```
@@ -83,8 +82,8 @@ sbom-impact/
 从源码构建只需要 Go 1.27+（在 PATH 中）。直接运行已构建的 exe 不需要任何运行时。
 
 ```powershell
-# 1) 构建（输出 dist/sbom-impact.exe）
-pwsh -File scripts/build.ps1
+# 1) 构建（输出 dist/sbom-impact.exe，只需要 Go 工具链，无额外构建脚本）
+go build -trimpath -ldflags "-H=windowsgui" -o dist\sbom-impact.exe .
 
 # 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）
 #    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出

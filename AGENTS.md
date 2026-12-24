@@ -41,7 +41,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 构建与运行：
 
-- 构建：`pwsh -File scripts/build.ps1`（输出单一 `dist/sbom-impact.exe`，`-ldflags "-H=windowsgui"`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
+- 构建：`go build -trimpath -ldflags "-H=windowsgui" -o dist\sbom-impact.exe .`（输出单一 `dist/sbom-impact.exe`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
 - 运行：`dist\sbom-impact.exe`
 - 测试：`go test ./...`；静态检查 `go vet ./...`
 
