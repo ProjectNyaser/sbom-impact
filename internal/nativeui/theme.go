@@ -38,7 +38,9 @@ func buildWarmPaperTheme() *ui.Theme {
 	t.Scrollbar = s.RGBA(107, 111, 115, 0.32)
 	t.Inverse = s.Hex("#2B3A4E")
 	t.InverseText = s.Hex("#FCFAF5")
-	t.Radius = 3
+	// Hana's global --radius-md (cards / list blocks); new-warm-paper is the
+	// theme that overrides it to 3px.
+	t.Radius = 8
 	return &t
 }
 
@@ -65,7 +67,7 @@ func buildMidnightTheme() *ui.Theme {
 	t.Scrollbar = s.RGBA(225, 234, 240, 0.25)
 	t.Inverse = s.Hex("#EBEEF0")
 	t.InverseText = s.Hex("#383E43")
-	t.Radius = 6
+	t.Radius = 8
 	return &t
 }
 
@@ -81,8 +83,5 @@ func themeRadius() float32 {
 }
 
 func themeBorderWidth() float32 {
-	if ui.Current().Theme().Dark {
-		return 1
-	}
-	return 0.5
+	return 1
 }

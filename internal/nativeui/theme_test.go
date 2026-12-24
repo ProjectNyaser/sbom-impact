@@ -16,7 +16,7 @@ func TestThemesCopyHanaPalettes(t *testing.T) {
 		warm.Text != s.Hex("#3B3D3F") || warm.TextMuted != s.Hex("#6B6F73") ||
 		warm.Border != s.RGBA(122, 96, 88, 0.18) || warm.Accent != s.Hex("#537D96") ||
 		warm.AccentHover != s.Hex("#456A80") || warm.Danger != s.Hex("#8B3A3A") ||
-		warm.Success != s.Hex("#7BAE7F") || warm.Radius != 3 {
+		warm.Success != s.Hex("#7BAE7F") || warm.Radius != 8 {
 		t.Fatalf("warm paper tokens do not match Hana: %+v", warm)
 	}
 
@@ -28,7 +28,7 @@ func TestThemesCopyHanaPalettes(t *testing.T) {
 		night.Text != s.Hex("#EBEEF0") || night.TextMuted != s.Hex("#C5CACE") ||
 		night.Accent != s.Hex("#93BCD8") || night.AccentText != s.Hex("#1E2A31") ||
 		night.Danger != s.Hex("#C77070") || night.Success != s.Hex("#8CC790") ||
-		night.Radius != 6 {
+		night.Radius != 8 {
 		t.Fatalf("midnight tokens do not match Hana: %+v", night)
 	}
 }
