@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"sbom-impact/internal/ecosystem"
+	"sbom-impact/internal/osv"
 	"sbom-impact/internal/report"
 	"sbom-impact/internal/store"
 )
@@ -358,7 +359,7 @@ func (a *App) vulnCard(item report.Item) {
 				Style(s.Background(s.Palette.Background), s.TextColor(severityColor(deref(item.Severity))))
 			ui.Text(item.OsvID).Style(s.FontWeight(s.Semibold))
 			ui.Text(summaryText(item.Summary)).Style(s.Grow(1), s.SingleLine(true))
-			ui.Text(fixedText(item.FixedVersion)).Style(mutedStyle)
+			ui.Text(fixedTextFor(item.OsvID, item.FixedVersion)).Style(mutedStyle)
 			ui.Button(func() string {
 				if expanded() {
 					return "收起"
@@ -388,10 +389,14 @@ func (a *App) vulnCard(item report.Item) {
 				return
 			}
 			ui.Column().Style(detailStyle).Children(func() {
-				ui.Text("漏洞详情（全部项目最新快照）").Style(s.FontWeight(s.Semibold))
+				heading := "漏洞详情（全部项目最新快照）"
+				if osv.IsMaliciousID(detail.OsvID) {
+					heading = "恶意包详情（全部项目最新快照）"
+				}
+				ui.Text(heading).Style(s.FontWeight(s.Semibold))
 				detailRow("OSV ID", detail.OsvID)
 				detailRow("严重级别", severityLabel(deref(detail.Severity)))
-				detailRow("修复版本", fixedVersionValue(detail.FixedVersion))
+				detailRow("修复版本", fixedVersionValueFor(detail.OsvID, detail.FixedVersion))
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					ui.Text("详情链接").Style(fieldStyle, s.Width(72))
 					if detail.OsvURL != nil && *detail.OsvURL != "" {

@@ -606,6 +606,61 @@ func TestNativeScanAfterCloseDoesNotPanicOrMutate(t *testing.T) {
 	}
 }
 
+func TestNativeMaliciousPackageReport(t *testing.T) {
+	app := setupNative(t)
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(os.Getenv("OSV_DATA_DIR"), "npm.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO vulns (pkg, osv_id, entry) VALUES (?, ?, ?)",
+		"evil-pkg", "MAL-test-evil-pkg", `{"s":"Malicious code in evil-pkg (npm)","sev":"unknown","u":"https://example.test/mal/evil-pkg","v":["1.0.0"]}`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	dir := filepath.Join(t.TempDir(), "evil-demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := map[string]any{
+		"name": "evil-demo", "version": "1.0.0", "lockfileVersion": 3,
+		"packages": map[string]any{
+			"":                         map[string]any{"name": "evil-demo", "version": "1.0.0"},
+			"node_modules/evil-pkg":    map[string]any{"version": "1.0.0"},
+		},
+	}
+	raw, _ := json.Marshal(lock)
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := service.CreateProject(app.st, service.CreateInput{Name: "evil-demo", Path: dir, Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanProject(app.st, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	app.reloadReport(app.currentFilters())
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "malicious package report", func() bool {
+		return tt.HasText("MAL-test-evil-pkg") &&
+			tt.HasText("恶意包") &&
+			tt.HasText("恶意包 1") &&
+			tt.HasText("无修复版本（建议移除）")
+	})
+	if err := tt.Click("详情"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "malicious package detail", func() bool {
+		return tt.HasText("恶意包详情（全部项目最新快照）")
+	})
+}
+
 func TestNativeSnapshotMissingProject(t *testing.T) {
 	app := setupNative(t)
 	app.snapProject.Set("999")

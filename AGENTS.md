@@ -27,7 +27,8 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `internal/automation/` 常驻服务：启动对账、每 `poll_seconds`（默认 10s）轮询指纹（变化才重扫）、每 `auto_update_hours`（默认 6h）对 `osv.DataAvailable` 的生态自动增量更新、`Status()` 供页头显示
 - `internal/config/` `data/config.json` + 环境变量覆盖：`poll_seconds`、`auto_update`、`auto_update_hours`（`SBOM_IMPACT_AUTO_UPDATE` / `SBOM_IMPACT_POLL_SECONDS` / `SBOM_IMPACT_AUTO_UPDATE_HOURS`）；非法值报错并回退默认
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
-- `internal/osv/` 匹配、严重级别、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
+- `internal/osv/` 匹配、严重级别、MAL 恶意包识别（`IsMaliciousID` / `MaliciousSeverity`）、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
+- `internal/report/` 影响面聚合与排序；`MAL-*` 恶意包统一归为 `malicious` 分类并排在严重级别之前（旧快照中存为 `unknown` 的在报告层归一化），无修复版本时界面提示移除
 - `internal/osvindex/` CLI 逻辑（`index update / list`，由 `main.go` 的 `index` 子命令调用）
 - `internal/store/` 数据层（modernc.org/sqlite）
 - `internal/paths/` 数据根（`SBOM_IMPACT_ROOT` > exe 所在目录 > cwd，不嗅探开发标记）；`data/logs/app.log` 落盘与 1 MiB 轮转

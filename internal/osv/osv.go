@@ -55,6 +55,17 @@ type Hit struct {
 	OsvURL           *string
 }
 
+// MaliciousSeverity is the report category used for OSV malicious-package
+// records (MAL-* ids from OpenSSF Malicious Packages), which carry no CVSS
+// severity and no fixed version.
+const MaliciousSeverity = "malicious"
+
+// IsMaliciousID reports whether an OSV id belongs to the malicious-package
+// feed (MAL-*) rather than a CVE/GHSA-style vulnerability.
+func IsMaliciousID(id string) bool {
+	return strings.HasPrefix(id, "MAL-")
+}
+
 // NormalizeName normalizes a package name for lookup using the ecosystem
 // component (npm lowercase, PyPI PEP 503, and so on).
 func NormalizeName(ecosystemID, name string) string {
@@ -220,13 +231,17 @@ func MatchComponents(components []sbom.Component) ([]Hit, error) {
 			}
 			seen[key] = true
 			url := entry.URL
+			severity := entry.Severity
+			if IsMaliciousID(entry.OsvID) {
+				severity = MaliciousSeverity
+			}
 			hits = append(hits, Hit{
 				ComponentName:    name,
 				ComponentVersion: version,
 				Ecosystem:        ecosystemID,
 				OsvID:            entry.OsvID,
 				Summary:          entry.Summary,
-				Severity:         entry.Severity,
+				Severity:         severity,
 				FixedVersion:     fixed,
 				OsvURL:           url,
 			})

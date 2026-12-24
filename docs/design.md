@@ -237,8 +237,8 @@ type ScanResult struct {
 - 错误通过 Go `error` 返回，由界面转成可读提示（如重复路径、未知生态、目录不存在）。
 - 扫描失败（路径不存在、lockfile 解析失败）不中断界面，写入一条 `status=failed` 快照并返回 `Error` 文案。
 - 该生态本地 OSV 数据文件缺失或不可读时扫描仍成功，`VulnCount=0`，`Warning` 提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
-- 时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`。
-- 影响面报告的 `Summary` 只统计当前筛选结果：`Projects` 为有命中的项目数，`Components` 为有命中的去重组件数（项目 + 组件名 + 版本），`Vulnerabilities` 为按 OSV ID 去重的漏洞数。
+- 时间统一 ISO 8601 UTC 字符串；普通漏洞严重级别缺失写 `unknown`，`MAL-*` 恶意包记录统一归为 `malicious`。
+- 影响面报告的 `Summary` 只统计当前筛选结果：`Projects` 为有命中的项目数，`Components` 为有命中的去重组件数（项目 + 组件名 + 版本），`Vulnerabilities` 为按 OSV ID 去重的漏洞数（含恶意包），`BySeverity` 中会有 `malicious` 分类。
 
 ## 5. 关键设计决策
 
@@ -251,3 +251,4 @@ type ScanResult struct {
 7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
 8. 常驻自动化在进程内以单 goroutine 运行，不另起进程、不做系统服务；去重靠指纹：`snapshots.source_hash`（锁文件内容 sha256）与 `osv_stamp`（`MAX(records.modified)|COUNT(*)`）都没变就不写新快照；手动「扫描」始终追加新快照；自动 OSV 更新只针对已有本地数据库的生态，不自动首次下载；手动更新与自动更新共用同一把互斥锁（`App.indexMu`）；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新（监视与重扫照常）。
 9. 生产路径解析不嗅探开发标记：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd；开发时构建产物就建在仓库根，发布时 exe 拷到哪数据就落在哪；日志写 `data/logs/app.log`；配置放 `data/config.json` 并允许环境变量覆盖；窗口关闭时托盘可用则隐藏到托盘保持常驻服务运行，托盘不可用则随窗口退出；界面主题（暖纸/青夜）只影响原生 UI token，不改变业务数据。
+10. MAL 恶意包与 CVE/GHSA 一同接入但不混入严重级别量表：按 `MAL-` 前缀识别，匹配和报告统一记为 `malicious`（旧快照里的 `unknown` 在报告层归一化，无需重建库），排在严重之前；无修复版本时界面显示「无修复版本（建议移除）」。

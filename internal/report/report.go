@@ -5,16 +5,18 @@ import (
 	"sort"
 	"strings"
 
+	"sbom-impact/internal/osv"
 	"sbom-impact/internal/store"
 )
 
 var severityOrder = map[string]int{
-	"critical": 0,
-	"high":     1,
-	"moderate": 2,
-	"medium":   2,
-	"low":      3,
-	"unknown":  4,
+	"malicious": -1,
+	"critical":  0,
+	"high":      1,
+	"moderate":  2,
+	"medium":    2,
+	"low":       3,
+	"unknown":   4,
 }
 
 type Affected struct {
@@ -59,6 +61,17 @@ func severityOf(v *string) string {
 	return strings.ToLower(*v)
 }
 
+// hitSeverity keeps MAL-* records out of the ordinary severity scale: they are
+// malicious packages, which have no CVSS rating, and old snapshots that stored
+// them as "unknown" are normalized the same way here.
+func hitSeverity(hit store.Hit) *string {
+	if osv.IsMaliciousID(hit.OsvID) {
+		sev := osv.MaliciousSeverity
+		return &sev
+	}
+	return hit.Severity
+}
+
 func collect(st *store.Store, filters Filters) ([]Item, error) {
 	snapshotIDs, err := st.LatestSnapshotIDs(filters.ProjectID)
 	if err != nil {
@@ -95,7 +108,8 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 	var items []Item
 	indexByOsv := map[string]int{}
 	for _, hit := range hits {
-		if severityFilter != "" && severityOf(hit.Severity) != severityFilter {
+		sev := hitSeverity(hit)
+		if severityFilter != "" && severityOf(sev) != severityFilter {
 			continue
 		}
 		if filters.OsvID != nil && *filters.OsvID != "" && hit.OsvID != *filters.OsvID {
@@ -118,7 +132,7 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 			items = append(items, Item{
 				OsvID:        hit.OsvID,
 				Summary:      hit.Summary,
-				Severity:     hit.Severity,
+				Severity:     sev,
 				FixedVersion: hit.FixedVersion,
 				OsvURL:       hit.OsvURL,
 				Affected:     []Affected{},

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	s "github.com/egoist/mygo/style"
+
+	"sbom-impact/internal/osv"
 )
 
 func severityKey(v string) string {
@@ -23,6 +25,8 @@ func severityKey(v string) string {
 
 func severityLabel(v string) string {
 	switch severityKey(v) {
+	case "malicious":
+		return "恶意包"
 	case "critical":
 		return "严重"
 	case "high":
@@ -38,7 +42,7 @@ func severityLabel(v string) string {
 
 func severityColor(v string) s.Color {
 	switch severityKey(v) {
-	case "critical", "high":
+	case "malicious", "critical", "high":
 		return s.Palette.Danger
 	case "moderate":
 		return s.Palette.Warning
@@ -106,6 +110,20 @@ func fixedVersionValue(v *string) string {
 	return *v
 }
 
+func fixedTextFor(id string, v *string) string {
+	if osv.IsMaliciousID(id) && (v == nil || *v == "") {
+		return "无修复版本（建议移除）"
+	}
+	return fixedText(v)
+}
+
+func fixedVersionValueFor(id string, v *string) string {
+	if osv.IsMaliciousID(id) && (v == nil || *v == "") {
+		return "无修复版本（建议移除）"
+	}
+	return fixedVersionValue(v)
+}
+
 func summaryText(v *string) string {
 	if v == nil || *v == "" {
 		return "（无摘要）"
@@ -130,7 +148,7 @@ func severityBreakdown(by map[string]int) []severityCount {
 	for key, value := range by {
 		counts[severityKey(key)] += value
 	}
-	order := []string{"critical", "high", "moderate", "low", "unknown"}
+	order := []string{"malicious", "critical", "high", "moderate", "low", "unknown"}
 	seen := map[string]bool{}
 	out := make([]severityCount, 0, len(counts))
 	for _, key := range order {
@@ -153,7 +171,7 @@ func severityBreakdown(by map[string]int) []severityCount {
 }
 
 func severityOptions() []string {
-	return []string{"", "critical", "high", "moderate", "low", "unknown"}
+	return []string{"", "malicious", "critical", "high", "moderate", "low", "unknown"}
 }
 
 func severityOptionName(v string) string {

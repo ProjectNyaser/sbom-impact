@@ -40,6 +40,10 @@
 
 版本比较：npm / Go / crates.io / Packagist / Hex / Pub / SwiftURL / GitHub Actions / Julia 等 semver 系复用 semver；PyPI 用 PEP 440；Maven 用 ComparableVersion 风格限定词顺序（`alpha < beta < milestone < rc < snapshot < release < sp < unknown`）；RubyGems 用分段预发布规则；NuGet 比较四段数字与预发布标签；CRAN 把 `.` / `-` / `+` 当分段分隔；opam 把 `~` 排在预发布最低位；Hackage 与无法解析的版本回退到通用 token 比较（数字段按大整数、字母段忽略大小写，数字大于字母）。
 
+### MAL 恶意包
+
+OpenSSF Malicious Packages 的报告以 `MAL-*` 的 ID 混在各生态 OSV feed 中（`affected.package.ecosystem` 仍是 npm / PyPI 等），不需要额外数据源。本项目把它和 CVE/GHSA 一同接入并单独归类：`osv.IsMaliciousID` 按 `MAL-` 前缀识别，匹配时严重级别记为 `malicious`（不冒充 CVSS），影响面报告里排在所有严重级别之前、用红色「恶意包」徽标；修复版本显示「无修复版本（建议移除）」，详情标题为「恶意包详情」；严重级别筛选下拉含「恶意包（malicious）」，汇总徽标会出现「恶意包 N」。实测本地 npm 库 234,858 条 `vulns` 行中有 226,061 条为 MAL（PyPI 12,258 / 27,897，RubyGems 4,380 / 5,603，crates.io 33 / 3,804，Go 26 / 13,092，Packagist 1 / 8,304）；演示的 4 个项目无 MAL 命中。
+
 ## 添加项目与生态自动识别
 
 添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.Detect` 自动识别生态（`internal/ecosystem/detect.go`），成功时切换生态下拉并显示如「已识别：npm（package-lock.json）」的提示（evidence 为相对项目根目录的命中文件）；无法识别时提示「未能识别生态，请手动选择」，当前生态保持不变。仍可手动修改生态下拉：同一路径不会重复识别覆盖手动选择，路径再次变化时重新识别。
