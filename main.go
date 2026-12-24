@@ -1,3 +1,5 @@
+//go:generate go build -trimpath -ldflags=-H=windowsgui -o dist/sbom-impact.exe .
+
 // Command sbom-impact is the MyGO desktop app. It opens a window drawn by
 // MyGO's native ui package (no webview, no listening port). The `index`
 // subcommand updates the per-ecosystem OSV SQLite databases.

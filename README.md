@@ -58,8 +58,7 @@ sbom-impact/
 ├── AGENTS.md            # 给 AI 的项目说明书
 ├── README.md            # 项目简介与启动方式
 ├── go.mod               # module sbom-impact
-├── package.json         # pnpm run build / test / vet 任务入口
-├── main.go              # 原生 UI 入口；index 子命令
+├── main.go              # 原生 UI 入口；index 子命令；//go:generate 构建指令
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   └── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -80,12 +79,11 @@ sbom-impact/
 
 ## 构建与运行
 
-从源码构建需要 Go 1.27+（在 PATH 中）与 pnpm（Node.js）；没有 pnpm 时直接执行 `pnpm run build` 对应的那条 `go build` 命令也一样。直接运行已构建的 exe 不需要任何运行时。
+从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本。直接运行已构建的 exe 不需要任何运行时。
 
 ```powershell
-# 1) 构建（package.json 脚本，等价于 go build -trimpath -ldflags "-H=windowsgui" -o dist/sbom-impact.exe .）
-pnpm run build
-#    pnpm run test / pnpm run vet 对应 go test ./... / go vet ./...
+# 1) 构建（执行 main.go 里的 //go:generate：go build -trimpath -ldflags=-H=windowsgui -o dist/sbom-impact.exe .）
+go generate ./...
 
 # 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）
 #    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出
