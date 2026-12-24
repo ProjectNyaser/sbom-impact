@@ -9,9 +9,12 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"sbom-impact/internal/automation"
 	"sbom-impact/internal/report"
 	"sbom-impact/internal/service"
 	"sbom-impact/internal/store"
@@ -63,6 +66,16 @@ type App struct {
 	indexProgress   *ui.Signal[string]
 	indexError      *ui.Signal[string]
 	updateFn        func(id string, report func(string)) error
+	indexMu         sync.Mutex
+
+	autoStatus         *ui.Signal[string]
+	autoMu             sync.Mutex
+	auto               *automation.Service
+	autoInterval       time.Duration
+	autoUpdateInterval time.Duration
+	autoPollStarted    bool
+	ctxMu              sync.Mutex
+	uiCtx              *ui.Context
 }
 
 func New(st *store.Store) *App {
@@ -97,6 +110,7 @@ func New(st *store.Store) *App {
 		indexBusy:       ui.NewSignal(false),
 		indexProgress:   ui.NewSignal(""),
 		indexError:      ui.NewSignal(""),
+		autoStatus:      ui.NewSignal(""),
 	}
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())

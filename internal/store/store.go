@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     status TEXT NOT NULL CHECK (status IN ('success', 'failed')),
     component_count INTEGER NOT NULL DEFAULT 0,
     components_json TEXT NOT NULL DEFAULT '[]',
-    error TEXT
+    error TEXT,
+    source_hash TEXT NOT NULL DEFAULT '',
+    osv_stamp TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS vulnerability_hits (
@@ -82,6 +84,8 @@ type Snapshot struct {
 	ComponentCount int
 	ComponentsJSON string
 	Error          *string
+	SourceHash     string
+	OsvStamp       string
 }
 
 type SnapshotSummary struct {
@@ -133,7 +137,50 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate projects.ecosystem: %w", err)
 	}
+	if err := migrateSnapshotsFingerprint(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate snapshots fingerprint columns: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrateSnapshotsFingerprint adds the fingerprint columns (source_hash,
+// osv_stamp) to a legacy snapshots table. Existing rows are preserved and get
+// empty fingerprints, so they are treated as unscanned by the automation
+// service.
+func migrateSnapshotsFingerprint(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(snapshots)")
+	if err != nil {
+		return err
+	}
+	columns := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, ctype string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, column := range []struct{ name, ddl string }{
+		{"source_hash", "source_hash TEXT NOT NULL DEFAULT ''"},
+		{"osv_stamp", "osv_stamp TEXT NOT NULL DEFAULT ''"},
+	} {
+		if columns[column.name] {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE snapshots ADD COLUMN " + column.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateProjectsEcosystem rebuilds a legacy projects table whose CHECK
@@ -284,6 +331,13 @@ func (s *Store) DeleteProject(id int64) (bool, error) {
 // CreateSnapshot stores one scan result. componentsJSON is the CycloneDX
 // components array, already marshaled; count is len(components).
 func (s *Store) CreateSnapshot(projectID int64, status string, componentsJSON []byte, count int, errMsg *string) (Snapshot, error) {
+	return s.CreateSnapshotWithFingerprint(projectID, status, componentsJSON, count, errMsg, "", "")
+}
+
+// CreateSnapshotWithFingerprint stores one scan result together with the
+// fingerprints (lockfile hash and OSV data stamp) observed before the scan, so
+// the automation service can tell whether a rescan is needed.
+func (s *Store) CreateSnapshotWithFingerprint(projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string) (Snapshot, error) {
 	if len(componentsJSON) == 0 {
 		componentsJSON = []byte("[]")
 	}
@@ -293,8 +347,8 @@ func (s *Store) CreateSnapshot(projectID int64, status string, componentsJSON []
 		errValue = *errMsg
 	}
 	res, err := s.db.Exec(
-		"INSERT INTO snapshots (project_id, scanned_at, status, component_count, components_json, error) VALUES (?, ?, ?, ?, ?, ?)",
-		projectID, scannedAt, status, count, string(componentsJSON), errValue,
+		"INSERT INTO snapshots (project_id, scanned_at, status, component_count, components_json, error, source_hash, osv_stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+		projectID, scannedAt, status, count, string(componentsJSON), errValue, sourceHash, osvStamp,
 	)
 	if err != nil {
 		return Snapshot{}, err
@@ -311,7 +365,25 @@ func (s *Store) CreateSnapshot(projectID int64, status string, componentsJSON []
 		ComponentCount: count,
 		ComponentsJSON: string(componentsJSON),
 		Error:          errMsg,
+		SourceHash:     sourceHash,
+		OsvStamp:       osvStamp,
 	}, nil
+}
+
+// LatestSnapshotFingerprints returns the fingerprints stored with the project's
+// newest snapshot. ok is false when the project has no snapshot yet.
+func (s *Store) LatestSnapshotFingerprints(projectID int64) (sourceHash, osvStamp string, ok bool, err error) {
+	row := s.db.QueryRow(
+		"SELECT source_hash, osv_stamp FROM snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 1",
+		projectID,
+	)
+	if err := row.Scan(&sourceHash, &osvStamp); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", false, nil
+		}
+		return "", "", false, err
+	}
+	return sourceHash, osvStamp, true, nil
 }
 
 func (s *Store) ListSnapshots(projectID int64) ([]SnapshotSummary, error) {

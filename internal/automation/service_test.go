@@ -1,0 +1,528 @@
+package automation
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"sbom-impact/internal/service"
+	"sbom-impact/internal/store"
+)
+
+// ---------- test helpers ----------
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{t: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// fakeState records what the service asked for and emulates the real scan
+// side effect (storing a snapshot with the current fingerprints).
+type fakeState struct {
+	mu        sync.Mutex
+	scans     map[int64]int
+	updates   []string
+	updateErr error
+	scanErr   map[int64]error
+	notifies  int
+	logs      []string
+}
+
+func newFakeState() *fakeState {
+	return &fakeState{scans: map[int64]int{}, scanErr: map[int64]error{}}
+}
+
+func (f *fakeState) scan(st *store.Store) func(int64) (service.ScanResult, error) {
+	return func(id int64) (service.ScanResult, error) {
+		f.mu.Lock()
+		f.scans[id]++
+		err := f.scanErr[id]
+		f.mu.Unlock()
+		if err != nil {
+			return service.ScanResult{}, err
+		}
+		project, err := st.GetProject(id)
+		if err != nil {
+			return service.ScanResult{}, err
+		}
+		if project == nil {
+			return service.ScanResult{}, fmt.Errorf("project %d not found", id)
+		}
+		sourceHash, osvStamp := service.Fingerprint(*project)
+		snap, err := st.CreateSnapshotWithFingerprint(id, "success", []byte("[]"), 0, nil, sourceHash, osvStamp)
+		if err != nil {
+			return service.ScanResult{}, err
+		}
+		return service.ScanResult{SnapshotID: snap.ID, Status: "success"}, nil
+	}
+}
+
+func (f *fakeState) update(id string, progress func(string)) error {
+	f.mu.Lock()
+	f.updates = append(f.updates, id)
+	err := f.updateErr
+	f.mu.Unlock()
+	return err
+}
+
+func (f *fakeState) notify() {
+	f.mu.Lock()
+	f.notifies++
+	f.mu.Unlock()
+}
+
+func (f *fakeState) logf(format string, args ...any) {
+	f.mu.Lock()
+	f.logs = append(f.logs, fmt.Sprintf(format, args...))
+	f.mu.Unlock()
+}
+
+func (f *fakeState) scanCount(id int64) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scans[id]
+}
+
+func (f *fakeState) totalScans() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, n := range f.scans {
+		total += n
+	}
+	return total
+}
+
+func (f *fakeState) notifyCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.notifies
+}
+
+func (f *fakeState) updateIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.updates...)
+}
+
+func (f *fakeState) logText() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.logs, "\n")
+}
+
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "automation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func newNpmProject(t *testing.T, st *store.Store, name, lockContent string) store.Project {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(lockContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project, err := st.CreateProject(name, dir, "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
+}
+
+func lockContent(version string) string {
+	return `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"` + version + `"}}}`
+}
+
+// writeOsvData creates a minimal readable single-file OSV database
+// (format_version 3) for one ecosystem in dir.
+func writeOsvData(t *testing.T, dir, ecoID string) {
+	t.Helper()
+	path := filepath.Join(dir, ecoID+".sqlite")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL);
+CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
+INSERT INTO meta (key, value) VALUES ('format_version', '3');
+INSERT INTO records (id, modified) VALUES ('GHSA-test', '2026-01-01T00:00:00Z');
+`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// settle waits a few poll intervals so extra ticks can run.
+func settle(interval time.Duration) {
+	time.Sleep(10 * interval)
+}
+
+const testInterval = 4 * time.Millisecond
+
+// ---------- tests ----------
+
+func TestServiceScansOnlyWhenFingerprintChanges(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+
+	a := newNpmProject(t, st, "a", lockContent("4.17.20"))
+	b := newNpmProject(t, st, "b", lockContent("4.17.20"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval: testInterval,
+		Scan:     fake.scan(st),
+		Update:   fake.update,
+		Notify:   fake.notify,
+		Now:      clock.Now,
+		Logf:     fake.logf,
+	})
+	svc.Start(ctx)
+
+	// First reconcile scans each project once and notifies.
+	waitFor(t, "initial scans", func() bool { return fake.scanCount(a.ID) == 1 && fake.scanCount(b.ID) == 1 })
+	waitFor(t, "initial notifies", func() bool { return fake.notifyCount() >= 2 })
+	if got := fake.notifyCount(); got != 2 {
+		t.Fatalf("notifies after first reconcile = %d, want 2", got)
+	}
+
+	// Later ticks see equal fingerprints and scan nothing.
+	settle(testInterval)
+	if fake.scanCount(a.ID) != 1 || fake.scanCount(b.ID) != 1 || fake.totalScans() != 2 {
+		t.Fatalf("unchanged projects were rescanned: a=%d b=%d", fake.scanCount(a.ID), fake.scanCount(b.ID))
+	}
+	if fake.notifyCount() != 2 {
+		t.Fatalf("unchanged ticks should not notify: %d", fake.notifyCount())
+	}
+
+	// Modifying one lockfile triggers a rescan of that project only.
+	if err := os.WriteFile(filepath.Join(a.Path, "package-lock.json"), []byte(lockContent("4.17.21")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "rescan of changed project", func() bool {
+		return fake.scanCount(a.ID) == 2 && fake.notifyCount() == 3
+	})
+	settle(testInterval)
+	if fake.scanCount(a.ID) != 2 || fake.scanCount(b.ID) != 1 {
+		t.Fatalf("after edit: a=%d b=%d, want a=2 b=1", fake.scanCount(a.ID), fake.scanCount(b.ID))
+	}
+	if fake.notifyCount() != 3 {
+		t.Fatalf("notifies after edit = %d, want 3", fake.notifyCount())
+	}
+
+	status := svc.Status()
+	if status.Scanning || status.Updating {
+		t.Fatalf("idle status still busy: %+v", status)
+	}
+	if status.LastCheck.IsZero() || status.LastScanAt.IsZero() {
+		t.Fatalf("timestamps not recorded: %+v", status)
+	}
+	if status.LastScanProjectID != a.ID || status.LastScanProject != "a" {
+		t.Fatalf("last scanned project = %d/%q, want %d/%q", status.LastScanProjectID, status.LastScanProject, a.ID, a.Name)
+	}
+	if status.LastError != "" {
+		t.Fatalf("unexpected last error: %q", status.LastError)
+	}
+}
+
+func TestServiceRescansProjectWithEmptyFingerprintSnapshotOnce(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+
+	project := newNpmProject(t, st, "legacy", lockContent("4.17.20"))
+	// A snapshot written before fingerprints existed (empty fingerprints).
+	if _, err := st.CreateSnapshot(project.ID, "success", []byte("[]"), 0, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval: testInterval,
+		Scan:     fake.scan(st),
+		Update:   fake.update,
+		Notify:   fake.notify,
+		Now:      clock.Now,
+		Logf:     fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "rescan of empty-fingerprint project", func() bool { return fake.scanCount(project.ID) == 1 })
+	settle(testInterval)
+	if fake.scanCount(project.ID) != 1 {
+		t.Fatalf("project was rescanned %d times, want exactly 1", fake.scanCount(project.ID))
+	}
+	hash, stamp, ok, err := st.LatestSnapshotFingerprints(project.ID)
+	if err != nil || !ok || hash == "" || stamp != "" {
+		t.Fatalf("latest fingerprints = %q %q ok=%v err=%v", hash, stamp, ok, err)
+	}
+}
+
+func TestServiceAutoUpdateOnlyForAvailableEcosystems(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	writeOsvData(t, osvDir, "npm")
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	project := newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval:       testInterval,
+		UpdateInterval: time.Hour,
+		Scan:           fake.scan(st),
+		Update:         fake.update,
+		Notify:         fake.notify,
+		Now:            clock.Now,
+		Logf:           fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "initial scan", func() bool { return fake.scanCount(project.ID) == 1 })
+	settle(testInterval)
+	if got := fake.updateIDs(); len(got) != 0 {
+		t.Fatalf("update ran before the interval elapsed: %v", got)
+	}
+
+	// Advancing the fake clock past UpdateInterval triggers exactly one update
+	// pass, and only for the ecosystem that has local data.
+	clock.Advance(2 * time.Hour)
+	waitFor(t, "automatic update", func() bool { return len(fake.updateIDs()) >= 1 })
+	settle(testInterval)
+	if got := fake.updateIDs(); len(got) != 1 || got[0] != "npm" {
+		t.Fatalf("updated ecosystems = %v, want [npm]", got)
+	}
+	// The OSV database did not change, so the reconcile after the update must
+	// not rescan the project.
+	if fake.scanCount(project.ID) != 1 {
+		t.Fatalf("project was rescanned after a no-op update: %d", fake.scanCount(project.ID))
+	}
+	if status := svc.Status(); status.Updating {
+		t.Fatalf("Updating still true: %+v", status)
+	}
+}
+
+func TestServiceAutoUpdateDisabled(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	writeOsvData(t, osvDir, "npm")
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	project := newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval:       testInterval,
+		UpdateInterval: 0,
+		Scan:           fake.scan(st),
+		Update:         fake.update,
+		Notify:         fake.notify,
+		Now:            clock.Now,
+		Logf:           fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "initial scan", func() bool { return fake.scanCount(project.ID) == 1 })
+	clock.Advance(48 * time.Hour)
+	settle(testInterval)
+	if got := fake.updateIDs(); len(got) != 0 {
+		t.Fatalf("disabled update interval still ran updates: %v", got)
+	}
+}
+
+func TestServiceUpdateErrorIsRecordedAndLoopContinues(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	writeOsvData(t, osvDir, "npm")
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	fake.updateErr = fmt.Errorf("update boom")
+	project := newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval:       testInterval,
+		UpdateInterval: time.Hour,
+		Scan:           fake.scan(st),
+		Update:         fake.update,
+		Notify:         fake.notify,
+		Now:            clock.Now,
+		Logf:           fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "initial scan", func() bool { return fake.scanCount(project.ID) == 1 })
+	clock.Advance(2 * time.Hour)
+	waitFor(t, "failing update attempt", func() bool { return len(fake.updateIDs()) >= 1 })
+	waitFor(t, "error recorded", func() bool { return svc.Status().LastError == "update boom" })
+	if !strings.Contains(fake.logText(), "update npm failed: update boom") {
+		t.Fatalf("update error was not logged: %s", fake.logText())
+	}
+
+	// The loop keeps running: a lockfile change still triggers a rescan and
+	// the update pass is not repeated until the interval elapses again.
+	if err := os.WriteFile(filepath.Join(project.Path, "package-lock.json"), []byte(lockContent("4.17.99")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "rescan after failed update", func() bool { return fake.scanCount(project.ID) == 2 })
+	settle(testInterval)
+	if got := fake.updateIDs(); len(got) != 1 {
+		t.Fatalf("update pass repeated without clock advance: %v", got)
+	}
+}
+
+func TestServiceScanErrorContinuesWithNextProject(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	a := newNpmProject(t, st, "a", lockContent("4.17.20"))
+	b := newNpmProject(t, st, "b", lockContent("4.17.20"))
+	fake.scanErr[a.ID] = fmt.Errorf("scan boom")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval: testInterval,
+		Scan:     fake.scan(st),
+		Update:   fake.update,
+		Notify:   fake.notify,
+		Now:      clock.Now,
+		Logf:     fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "scan of second project", func() bool { return fake.scanCount(b.ID) == 1 })
+	waitFor(t, "scan error recorded", func() bool { return svc.Status().LastError == "scan boom" })
+	if !strings.Contains(fake.logText(), "scan project") || !strings.Contains(fake.logText(), "scan boom") {
+		t.Fatalf("scan error was not logged: %s", fake.logText())
+	}
+	// The failing project has no snapshot, so it is retried on later ticks;
+	// the healthy project is not rescanned.
+	settle(testInterval)
+	if fake.scanCount(b.ID) != 1 {
+		t.Fatalf("healthy project was rescanned: %d", fake.scanCount(b.ID))
+	}
+	if fake.scanCount(a.ID) < 1 {
+		t.Fatalf("failing project was never attempted: %d", fake.scanCount(a.ID))
+	}
+}
+
+func TestStartReturnsImmediatelyAndStopsOnCancel(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	project := newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	scan := fake.scan(st)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval: testInterval,
+		Scan: func(id int64) (service.ScanResult, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return scan(id)
+		},
+		Update: fake.update,
+		Notify: fake.notify,
+		Now:    clock.Now,
+		Logf:   fake.logf,
+	})
+
+	returned := make(chan struct{})
+	go func() {
+		svc.Start(ctx)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("Start blocked until the first scan finished")
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("loop did not start scanning")
+	}
+
+	// Cancel while the first scan is still blocked; once the scan returns, the
+	// loop must observe the cancellation and exit instead of ticking again.
+	cancel()
+	close(release)
+	waitFor(t, "first scan and notify", func() bool {
+		return fake.scanCount(project.ID) == 1 && fake.notifyCount() == 1
+	})
+
+	settle(testInterval)
+	scansAfterCancel := fake.totalScans()
+	notifiesAfterCancel := fake.notifyCount()
+	if scansAfterCancel != 1 || notifiesAfterCancel != 1 {
+		t.Fatalf("after cancel: scans=%d notifies=%d, want 1 and 1", scansAfterCancel, notifiesAfterCancel)
+	}
+	settle(testInterval)
+	if fake.totalScans() != scansAfterCancel || fake.notifyCount() != notifiesAfterCancel {
+		t.Fatalf("loop kept running after cancel: scans %d -> %d, notifies %d -> %d",
+			scansAfterCancel, fake.totalScans(), notifiesAfterCancel, fake.notifyCount())
+	}
+}

@@ -16,9 +16,14 @@ flowchart LR
     Service --> Store[数据层 internal/store]
     Store --> DB[(SQLite data/sbom_impact.db)]
     OSV --> OSVData[(本地 OSV 数据 data/osv/<id>.sqlite)]
+    Win -. 窗口开启期间 .-> Auto[常驻自动化 internal/automation]
+    Auto --> Service
+    Auto --> OSV
+    Auto --> Store
 ```
 
 - 桌面端：纯 Go + MyGO 单进程应用，无 cgo，不监听端口。MyGO 原生 UI 直接绘制四个页面（项目、影响面报告、快照历史、漏洞库），无 WebView、无前端构建链。
+- 常驻自动化：窗口开启期间同一进程内运行 `internal/automation`，启动先对账，之后每 10 秒比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；每 6 小时对已有本地数据库的生态做一次增量更新，更新后自动重扫受影响项目；运行状态显示在窗口页头。关窗即随进程退出，不做托盘或系统服务。
 - 服务层与逻辑层：`internal/service` 提供项目添加与扫描，界面直接调用；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
 - 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，只存同步状态 `records` 与匹配用 `vulns`，不存原始 JSON），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
 - 不依赖外部服务，扫描与查看报告全程离线。
@@ -45,6 +50,7 @@ flowchart LR
 | 服务层 | `internal/service/` | 项目添加与扫描 |
 | 逻辑层 | `internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
 | 数据层 | `internal/store/` | SQLite 表读写（modernc.org/sqlite，旧 ecosystem CHECK 自动迁移） |
+| 常驻自动化 | `internal/automation/` | 进程内单 goroutine 服务：启动对账、每 10 秒指纹轮询、变化才重扫、每 6 小时对已就绪生态增量更新、状态供页头显示 |
 | 漏洞库同步 | `internal/osvindex/`、`internal/osv/fetch.go`、`index.go`、`update.go` | 下载 all.zip、写单文件 `records + vulns + meta`、集合同构 CSV 增量/全量 diff、状态查询 |
 
 应用是单进程桌面程序，界面直接调用内部包函数，不提供 HTTP 接口；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库。
@@ -95,6 +101,8 @@ erDiagram
         int component_count
         text components_json
         text error
+        string source_hash
+        string osv_stamp
     }
     VULNERABILITY_HITS {
         int id PK
@@ -133,6 +141,8 @@ erDiagram
 | component_count | INTEGER | 是 | 本次快照的组件数，失败时为 0 |
 | components_json | TEXT | 是 | CycloneDX SBOM 的 components 数组（JSON 文本） |
 | error | TEXT | 否 | 扫描失败原因 |
+| source_hash | TEXT | 是 | 扫描时该项目锁文件内容的 sha256（无锁文件为空串，旧库迁移后旧行为空） |
+| osv_stamp | TEXT | 是 | 扫描时该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`（无数据为空串） |
 
 #### vulnerability_hits（漏洞命中）
 
@@ -181,7 +191,10 @@ erDiagram
 | `report.VulnDetail(st, osvID)` | `internal/report` | 单个漏洞的详情与受影响项目 | OSV ID | `*Item`、`error` |
 | `osv.UpdateEcosystem(id, opts)` | `internal/osv` | 更新一个生态的本地 OSV 单文件（轻量增量 / 全量 diff / `--force`） | `UpdateOptions{DataDir, BaseURL, Client, Out, Progress, Force, ForceDiff, Now}` | `UpdateResult`、`error` |
 | `osv.DataStatusFor(id)` | `internal/osv` | 该生态漏洞库状态（存在、可读、记录数、条目数、字节数） | 生态 id | `DataStatus` |
+| `osv.DataStamp(id)` | `internal/osv` | 该生态漏洞库的变化戳 `MAX(records.modified)|COUNT(*)`，不可读时为空串 | 生态 id | `string` |
+| `service.Fingerprint(project)` | `internal/service` | 项目指纹：锁文件内容 sha256 + 该生态 OSV 戳 | `store.Project` | `sourceHash, osvStamp` |
 | `ecosystem.Detect(root)` | `internal/ecosystem` | 目录自动识别生态 | 项目目录 | `id, evidence, ok` |
+| `automation.New(st, opts)` / `Start(ctx)` / `Status()` | `internal/automation` | 启动/停止进程内常驻服务，读取运行状态（上次检查、正在扫描或更新、最近自动重扫、最近错误） | `Options{Interval, UpdateInterval, Scan, Update, Notify, Now, Logf}` / `context.Context` | `*Service` / `Status` |
 
 ### 4.2 返回示例
 
@@ -226,8 +239,9 @@ type ScanResult struct {
 
 1. 组件存进快照 JSON，不单独建组件表，表数量控制在 3 张。
 2. 每次扫描新增一条快照，旧快照保留，历史可回看。
-3. 桌面应用为纯 Go + MyGO 单进程，不监听端口，无 HTTP 接口与前端构建链；扫描在后台 goroutine 执行并写入快照，MVP 不做任务队列。
+3. 桌面应用为纯 Go + MyGO 单进程，不监听端口，无 HTTP 接口与前端构建链；扫描在后台 goroutine 执行并写入快照；常驻自动化服务顺序执行对账、重扫与更新，不做持久化任务队列。
 4. 同一路径重复添加返回 409，不重复建项目。
 5. 每个生态只维护一个 OSV SQLite 文件（`records + vulns + meta`），匹配直接读 `vulns`，缺文件时返回空并提示先更新漏洞库。
 6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值与文件名不变。
 7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
+8. 常驻自动化在窗口开启期间以进程内单 goroutine 运行，不另起进程、不做系统服务；去重靠指纹：`snapshots.source_hash`（锁文件内容 sha256）与 `osv_stamp`（`MAX(records.modified)|COUNT(*)`）都没变就不写新快照；手动「扫描」始终追加新快照；自动 OSV 更新只针对已有本地数据库的生态，不自动首次下载；手动更新与自动更新共用同一把互斥锁（`App.indexMu`）；`SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新（监视与重扫照常）。

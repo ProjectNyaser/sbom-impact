@@ -10,18 +10,19 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 - 主线：纯 Go + MyGO 桌面应用（`github.com/egoist/mygo`，无 cgo）；界面由 MyGO 原生 UI 直接绘制，不监听端口
 - 生态：`internal/ecosystem/` 组件注册表（`Register / Get / All`，All 按 id 排序）；`Ecosystem` 接口含 `ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`；批量新增生态必须通过注册表，不写死字符串
-- 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 在 `store.Open` 中自动迁移为无 CHECK（校验在 service 用注册表）
+- 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 与旧 `snapshots` 缺的指纹列在 `store.Open` 中自动迁移（校验在 service 用注册表）
 - 漏洞数据：每个生态一个本地 OSV SQLite 文件 `data/osv/<id>.sqlite`（`meta + records + vulns`，`format_version=3`，不存原始 JSON）；无独立快照目录、索引目录或 raw 表
-- 形态：单进程桌面程序，无 HTTP 接口、无前端构建链；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库（历史提交可查）
+- 形态：单进程桌面程序，无 HTTP 接口、无前端构建链；窗口开启期间同一进程内运行 `internal/automation` 常驻服务（启动对账 + 每 10 秒指纹轮询 + 每 6 小时对已就绪生态自动增量更新），关窗随进程退出；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库（历史提交可查）
 - 需求与设计文档：`docs/requirements.md`、`docs/design.md`
 - 论文：`paper/paper.md`（纯 Markdown）
 
 分层（仓库根）：
 
-- `main.go` 窗口入口（`ui.View(app.View)` 原生 UI；`index` 子命令）
+- `main.go` 窗口入口（`ui.View(app.View)` 原生 UI；启动常驻 automation 服务，`SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新；`index` 子命令）
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL、目录探测 `Detect`（先锁文件后清单，规则见 `detect.go`）
-- `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；添加项目支持「选择文件夹…」（`mygo.Dialog.Open` 在 goroutine 中调用，`c.Post` 回 UI 线程，弹窗期间禁用）与路径变化自动识别生态（`Detect`，可手动覆盖，同一路径不重复覆盖；选择/输入路径与识别规则见 README）；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
-- `internal/service/` 项目添加/扫描（原生 UI 直接调用）
+- `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；页头显示常驻服务状态行（每 2 秒轮询 `Status()`），自动重扫后经 `AutomationNotify` 回到 UI 线程刷新四个页面的数据；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；添加项目支持「选择文件夹…」（`mygo.Dialog.Open` 在 goroutine 中调用，`c.Post` 回 UI 线程，弹窗期间禁用）与路径变化自动识别生态（`Detect`，可手动覆盖，同一路径不重复覆盖；选择/输入路径与识别规则见 README）；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
+- `internal/service/` 项目添加/扫描（原生 UI 直接调用）；`Fingerprint(project)` 计算锁文件 sha256 与 OSV 戳
+- `internal/automation/` 常驻服务：启动对账、每 10 秒轮询指纹（变化才重扫）、每 6 小时对 `osv.DataAvailable` 的生态自动增量更新、`Status()` 供页头显示
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
 - `internal/osv/` 匹配、严重级别、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
 - `internal/osvindex/` CLI 逻辑（`index update / list`，由 `main.go` 的 `index` 子命令调用）
@@ -51,14 +52,14 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 2. 严禁把真实密钥写进代码或提交 `.env`
 3. 修改接口或表结构前必须同步更新 `docs/design.md`
 4. 依赖解析只支持注册表内的生态；新增生态必须注册组件，不在业务代码里写死生态名
-5. 漏洞数据只读本地 OSV SQLite 文件，不在请求路径里实时访问外网（联网只发生在 `index update`）
+5. 漏洞数据只读本地 OSV SQLite 文件，不在扫描/报告路径里实时访问外网（联网只发生在漏洞库同步：手动 `index update` / 漏洞库页，或常驻服务每 6 小时对已就绪生态的自动增量更新）
 
 ## 5. 设计约束
 
 - 表名：`projects`、`snapshots`、`vulnerability_hits`
 - 核心字段：
   - `projects`：id, name, path（唯一）, ecosystem（注册表 id，如 npm / pypi / maven / go / crates.io / rubygems / packagist / nuget / ...）, created_at
-  - `snapshots`：id, project_id, scanned_at, status（success / failed）, component_count, components_json, error
+  - `snapshots`：id, project_id, scanned_at, status（success / failed）, component_count, components_json, error, source_hash（锁文件内容 sha256）, osv_stamp（`MAX(records.modified)|COUNT(*)`）
   - `vulnerability_hits`：id, snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url
 - OSV 数据 schema（`data/osv/<id>.sqlite`，`format_version=3`）：`meta(key,value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)`、索引 `idx_vulns_osv_id`
   - `meta`：`format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`（水位线由 `MAX(records.modified)` 派生，不存入 meta）
@@ -70,4 +71,5 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 报告与数据访问：`report.ImpactReport(st, Filters{ProjectID, Severity, OsvID, Component}) (Impact, error)`、`report.VulnDetail(st, osvID) (*Item, error)`；`store` 提供 `ListProjects`、`GetProject`、`DeleteProject`、`ListSnapshots`、`ListAllSnapshots`
 - 数据约定：时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`；扫描结果与报告结构体带 JSON 标签
 - 扫描：`warning` 非空时表示本次未做漏洞匹配（如该生态本地 OSV 漏洞库未准备，提示到「漏洞库」页一键更新或运行 `index update`）
+- 常驻自动化：窗口开启期间在进程内单 goroutine 运行；每 10 秒比对 `service.Fingerprint` 与最新快照的 `source_hash`/`osv_stamp`，相同就跳过、不同才调 `service.ScanProject`（自动扫描也写指纹，失败快照同样写）；手动「扫描」按钮始终追加新快照；自动更新只对 `osv.DataAvailable(id)` 的生态调用 `UpdateEcosystem`，不自动首次下载；手动更新与自动更新经 `App.UpdateIndex` 共用一把互斥锁；`SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新
 - 添加项目：路径可选文件夹或手输；路径变化时自动识别生态，锁文件优先于清单文件（固定顺序见 `internal/ecosystem/detect.go` 与 README），成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径变化时重新识别。

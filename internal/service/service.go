@@ -3,11 +3,14 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"sbom-impact/internal/ecosystem"
@@ -87,6 +90,77 @@ type ScanResult struct {
 	Warning        *string
 }
 
+// Fingerprint returns the change-detection fingerprint of a project: a sha256
+// hex digest over its existing lockfiles and the stamp of its ecosystem's OSV
+// database. sourceHash is "" when the ecosystem is unknown or no lockfile
+// exists; osvStamp is "" when the OSV database is missing or unreadable.
+func Fingerprint(project store.Project) (sourceHash, osvStamp string) {
+	return lockfilesHash(project), osv.DataStamp(project.Ecosystem)
+}
+
+func lockfilesHash(project store.Project) string {
+	eco := ecosystem.Get(project.Ecosystem)
+	if eco == nil || strings.TrimSpace(project.Path) == "" {
+		return ""
+	}
+	type lockfile struct {
+		rel  string
+		full string
+	}
+	seen := map[string]bool{}
+	files := []lockfile{}
+	for _, pattern := range eco.Lockfiles() {
+		full := filepath.Join(project.Path, filepath.FromSlash(pattern))
+		matches := []string{}
+		if strings.ContainsAny(pattern, "*?[") {
+			globbed, err := filepath.Glob(full)
+			if err != nil {
+				return ""
+			}
+			matches = globbed
+		} else if _, err := os.Stat(full); err == nil {
+			matches = []string{full}
+		}
+		for _, match := range matches {
+			info, err := os.Stat(match)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			rel, err := filepath.Rel(project.Path, match)
+			if err != nil {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			if seen[rel] {
+				continue
+			}
+			seen[rel] = true
+			files = append(files, lockfile{rel: rel, full: match})
+		}
+	}
+	if len(files) == 0 {
+		return ""
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	h := sha256.New()
+	hashed := 0
+	for _, file := range files {
+		raw, err := os.ReadFile(file.full)
+		if err != nil {
+			continue
+		}
+		h.Write([]byte(file.rel))
+		h.Write([]byte{0})
+		h.Write(raw)
+		h.Write([]byte{0})
+		hashed++
+	}
+	if hashed == 0 {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // ScanProject parses the project's lockfile, matches components against the
 // local per-ecosystem OSV databases and stores a new snapshot with its hits.
 func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
@@ -97,10 +171,11 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	if project == nil {
 		return ScanResult{}, ErrProjectNotFound
 	}
+	sourceHash, osvStamp := Fingerprint(*project)
 	components, parseErr := sbom.ParseComponents(project.Path, project.Ecosystem)
 	if parseErr != nil {
 		message := parseErr.Error()
-		snapshot, err := st.CreateSnapshot(project.ID, "failed", []byte("[]"), 0, &message)
+		snapshot, err := st.CreateSnapshotWithFingerprint(project.ID, "failed", []byte("[]"), 0, &message, sourceHash, osvStamp)
 		if err != nil {
 			return ScanResult{}, err
 		}
@@ -123,7 +198,7 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	if err != nil {
 		return ScanResult{}, err
 	}
-	snapshot, err := st.CreateSnapshot(project.ID, "success", payload, len(components), nil)
+	snapshot, err := st.CreateSnapshotWithFingerprint(project.ID, "success", payload, len(components), nil, sourceHash, osvStamp)
 	if err != nil {
 		return ScanResult{}, err
 	}

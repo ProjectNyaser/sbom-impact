@@ -1,6 +1,7 @@
 package osv
 
 import (
+	"fmt"
 	"os"
 	"strconv"
 )
@@ -40,4 +41,21 @@ func DataStatusFor(ecosystemID string) DataStatus {
 		status.Entries = 0
 	}
 	return status
+}
+
+// DataStamp returns a stable stamp of the ecosystem's single-file OSV
+// database that changes whenever records change: "<max modified>|<record
+// count>". It returns "" when the database is missing or unreadable.
+func DataStamp(ecosystemID string) string {
+	conn := openData(ecosystemID)
+	if conn == nil {
+		return ""
+	}
+	defer conn.Close()
+	var maxModified string
+	var count int
+	if err := conn.QueryRow("SELECT COALESCE(MAX(modified), ''), COUNT(*) FROM records").Scan(&maxModified, &count); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s|%d", maxModified, count)
 }

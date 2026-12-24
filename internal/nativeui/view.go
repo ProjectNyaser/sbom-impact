@@ -52,6 +52,7 @@ func field(label string, build func()) {
 // View is the window's view: header, tabs and the chosen page.
 func (a *App) View() {
 	c := ui.Current()
+	a.setUIContext(c)
 	ui.OnCleanup(func() {
 		a.closed = true
 		a.cancelScans()
@@ -60,6 +61,12 @@ func (a *App) View() {
 		ui.Column().Style(headerStyle).Children(func() {
 			ui.Text("sbom-impact").Style(s.FontSize(18), s.FontWeight(s.Bold))
 			ui.Text("基于 SBOM 的多项目依赖漏洞影响面分析").Style(mutedStyle)
+			ui.Show(func() bool { return a.autoStatus.Get() != "" }, func() {
+				ui.Text(a.autoStatus).Style(mutedStyle)
+			})
+		})
+		ui.Watch(func() int { return 0 }, func(_, _ int) {
+			a.startAutomationPoll(c)
 		})
 		ui.Row().Style(tabsStyle).Children(func() {
 			ui.Tabs(a.tab, "项目", "影响面报告", "快照历史", "漏洞库")

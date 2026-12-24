@@ -1,5 +1,6 @@
 // Command sbom-impact is the MyGO desktop app. It opens a window drawn by
-// MyGO's native ui package (no webview, no listening port). The `index`
+// MyGO's native ui package (no webview, no listening port) and runs the
+// resident automation service while the window is open. The `index`
 // subcommand updates the per-ecosystem OSV SQLite databases.
 //
 // The executable is built for the Windows GUI subsystem so the window never
@@ -10,16 +11,25 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"sbom-impact/internal/automation"
 	"sbom-impact/internal/nativeui"
 	"sbom-impact/internal/osvindex"
 	"sbom-impact/internal/paths"
 	"sbom-impact/internal/store"
+)
+
+const (
+	autoInterval       = 10 * time.Second
+	autoUpdateInterval = 6 * time.Hour
 )
 
 func main() {
@@ -38,6 +48,24 @@ func main() {
 	mygo.App.SetName("sbom-impact")
 
 	app := nativeui.New(st)
+
+	// SBOM_IMPACT_AUTO_UPDATE=off keeps the watcher (rescan on lockfile or
+	// local OSV changes) but stops the periodic network sync.
+	updateInterval := autoUpdateInterval
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SBOM_IMPACT_AUTO_UPDATE")), "off") {
+		updateInterval = 0
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	auto := automation.New(st, automation.Options{
+		Interval:       autoInterval,
+		UpdateInterval: updateInterval,
+		Update:         app.UpdateIndex,
+		Notify:         app.AutomationNotify,
+	})
+	app.AttachAutomation(auto, autoInterval, updateInterval)
+	auto.Start(ctx)
+
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     "sbom-impact",

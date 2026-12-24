@@ -87,7 +87,7 @@ func (a *App) reloadIndex() {
 
 func (a *App) startIndexUpdateOne(id string, c *ui.Context) {
 	a.startIndexOp(c, "开始更新 "+id+" …", func(report func(string)) error {
-		return a.updateFn(id, report)
+		return a.UpdateIndex(id, report)
 	})
 }
 
@@ -96,7 +96,7 @@ func (a *App) startIndexUpdate(c *ui.Context) {
 		for _, eco := range ecosystem.All() {
 			id := eco.ID()
 			report("正在更新 " + id + " …")
-			if err := a.updateFn(id, report); err != nil {
+			if err := a.UpdateIndex(id, report); err != nil {
 				return fmt.Errorf("%s 更新失败：%w", id, err)
 			}
 		}
