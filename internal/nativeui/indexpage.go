@@ -151,7 +151,7 @@ func (a *App) indexPane(c *ui.Context) {
 	ui.Column().Style(paneStyle).Children(func() {
 		ui.Column().Style(s.Gap(2)).Children(func() {
 			ui.Text("漏洞库").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-			ui.Text("每个内置生态一个本地 OSV SQLite 文件；默认全量更新，不提供勾选启用。").Style(mutedStyle)
+			ui.Text("每个内置生态一个本地 OSV SQLite 文件；首次全量下载 16 个生态约 320 MB，之后默认增量更新，不提供勾选启用。").Style(mutedStyle)
 		})
 
 		ui.Column().Style(cardStyle).Children(func() {
