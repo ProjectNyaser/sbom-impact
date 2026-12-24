@@ -17,9 +17,12 @@ node_modules/
 dist/
 .vite/
 
-# Go 桌面版嵌入的前端产物（由 desktop/scripts/build.ps1 从 frontend/dist 复制）
-desktop/internal/web/static/*
-!desktop/internal/web/static/.gitkeep
+# Go 桌面版嵌入的前端产物（由 scripts/build.ps1 -WithWebview 从 frontend/dist 复制）
+internal/web/static/*
+!internal/web/static/.gitkeep
+
+# 本地代理工作树
+.hana/
 
 # 数据库与数据快照
 *.db

@@ -8,15 +8,15 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 ## 2. 技术栈与目录约定
 
-- 主线：纯 Go + MyGO 桌面应用（`github.com/egoist/mygo`，无 cgo），位于 `desktop/`；默认原生 UI，`--webview` 可选 WebView 承载早期 Vue 前端；不监听端口（`mygo` 方案托管前端，`api` 方案托管 `/api/v1`）
-- 生态：`desktop/internal/ecosystem/` 组件注册表（`Register / Get / All`，All 按 id 排序）；`Ecosystem` 接口含 `ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`；批量新增生态必须通过注册表，不写死字符串
+- 主线：纯 Go + MyGO 桌面应用（`github.com/egoist/mygo`，无 cgo）；默认原生 UI，`--webview` 可选 WebView 承载 `frontend/` 的 Vue 前端；不监听端口（`mygo` 方案托管前端，`api` 方案托管 `/api/v1`）
+- 生态：`internal/ecosystem/` 组件注册表（`Register / Get / All`，All 按 id 排序）；`Ecosystem` 接口含 `ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`；批量新增生态必须通过注册表，不写死字符串
 - 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 在 `store.Open` 中自动迁移为无 CHECK（校验在 service/API 用注册表）
 - 漏洞数据：每个生态一个本地 OSV SQLite 文件 `data/osv/<id>.sqlite`（`meta + records + vulns`，`format_version=3`，不存原始 JSON）；无独立快照目录、索引目录或 raw 表
-- 早期版本：`backend/`（Python FastAPI 参考实现）与 `frontend/`（Vue 3 + Vite 前端），保留但不再是主线；`--webview` 模式复用后者与 `/api/v1` 契约
+- 前端：`frontend/`（Vue 3 + Vite）只在 `--webview` 模式下嵌入，默认构建不依赖 Node；早期 Python FastAPI 实现已移出仓库（历史提交可查）
 - 需求与设计文档：`docs/requirements.md`、`docs/design.md`
 - 论文：`paper/paper.md`（纯 Markdown）
 
-桌面端分层（`desktop/`）：
+分层（仓库根）：
 
 - `main.go` 窗口入口（默认 `ui.View(app.View)` 原生 UI；`--webview` 用 `mygo.SetFrontend` + `protocol.HandleFunc("api", ...)`；`index` 子命令）
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL、目录探测 `Detect`（先锁文件后清单，规则见 `detect.go`）
@@ -24,29 +24,29 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `internal/service/` 项目添加/扫描/删除，原生 UI 与 API 共用
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
 - `internal/osv/` 匹配、严重级别、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
-- `internal/api/` 路由层（WebView 模式；与早期 FastAPI 相同的 7 个接口与返回约定）
-- `internal/osvindex/`、`cmd/osvindex/` CLI（`index update / list`，与 exe 的 `index` 子命令等价，同一入口）
+- `internal/api/` 路由层（WebView 模式的 7 个接口，`/api/v1` 返回约定见设计文档）
+- `internal/osvindex/` CLI 逻辑（`index update / list`，由 `main.go` 的 `index` 子命令调用）
 - `internal/store/` 数据层（modernc.org/sqlite）
-- `internal/web/` 嵌入 `frontend/dist`（仅 `--webview` 使用，由 `scripts/build.ps1` 复制到 `internal/web/static/`）
+- `internal/web/` 嵌入 `frontend/dist`（仅 `--webview` 使用，由 `scripts/build.ps1 -WithWebview` 复制到 `internal/web/static/`）
 - `internal/paths/` 仓库根与数据路径解析
 
 ## 3. 构建与运行命令
 
-从源码构建依赖：Go 1.27+ 在 PATH 中（本机在 `E:\Dev\go\bin`）、Node.js 20+ 与 pnpm（`build.ps1` 会重建嵌入的前端资源并编译 exe）。
+从源码构建依赖：Go 1.27+ 在 PATH 中（本机在 `E:\Dev\go\bin`）；只有 `-WithWebview` 重建嵌入前端时才需要 Node.js 20+ 与 pnpm。
 
 数据准备与同步：
 
-- `desktop\dist\sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff] [--data-dir dir]`：默认轻量增量（流式读 modified_id.csv，到 `MAX(records.modified)` 水位线停）；首次/`--force` 走 all.zip 全量单事务；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
-- `desktop\dist\sbom-impact.exe index list [--data-dir dir]`：表格列出各生态状态（就绪/未准备）、记录数、条目数、文件大小
+- `dist\sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff] [--data-dir dir]`：默认轻量增量（流式读 modified_id.csv，到 `MAX(records.modified)` 水位线停）；首次/`--force` 走 all.zip 全量单事务；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
+- `dist\sbom-impact.exe index list [--data-dir dir]`：表格列出各生态状态（就绪/未准备）、记录数、条目数、文件大小
 - `OSV_DATA_DIR` 环境变量或 `--data-dir` 指定数据目录，默认 `data/osv`
 - exe 按 Windows GUI 子系统构建；PowerShell 对 GUI 子系统程序默认不等待，命令行中请把输出接到管道（如 `... | Out-String`），这样能等待并拿到 `$LASTEXITCODE`
 
 构建与运行：
 
-- 构建：`pwsh -File desktop/scripts/build.ps1`（输出单一 `desktop/dist/sbom-impact.exe`，`-ldflags "-H=windowsgui"`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
-- 运行（默认原生 UI）：`desktop\dist\sbom-impact.exe`
-- WebView 模式（可选）：`desktop\dist\sbom-impact.exe --webview`
-- 测试：`cd desktop && go test ./...`；静态检查 `cd desktop && go vet ./...`
+- 构建：`pwsh -File scripts/build.ps1`（只编译 Go，输出单一 `dist/sbom-impact.exe`，`-ldflags "-H=windowsgui"`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
+- 运行（默认原生 UI）：`dist\sbom-impact.exe`
+- WebView 模式（可选）：`dist\sbom-impact.exe --webview`
+- 测试：`go test ./...`；静态检查 `go vet ./...`
 
 ## 4. 红线与禁区
 
