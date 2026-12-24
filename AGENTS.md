@@ -8,31 +8,29 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 ## 2. 技术栈与目录约定
 
-- 主线：纯 Go + MyGO 桌面应用（`github.com/egoist/mygo`，无 cgo）；默认原生 UI，`--webview` 可选 WebView 承载 `frontend/` 的 Vue 前端；不监听端口（`mygo` 方案托管前端，`api` 方案托管 `/api/v1`）
+- 主线：纯 Go + MyGO 桌面应用（`github.com/egoist/mygo`，无 cgo）；界面由 MyGO 原生 UI 直接绘制，不监听端口
 - 生态：`internal/ecosystem/` 组件注册表（`Register / Get / All`，All 按 id 排序）；`Ecosystem` 接口含 `ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`；批量新增生态必须通过注册表，不写死字符串
-- 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 在 `store.Open` 中自动迁移为无 CHECK（校验在 service/API 用注册表）
+- 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 在 `store.Open` 中自动迁移为无 CHECK（校验在 service 用注册表）
 - 漏洞数据：每个生态一个本地 OSV SQLite 文件 `data/osv/<id>.sqlite`（`meta + records + vulns`，`format_version=3`，不存原始 JSON）；无独立快照目录、索引目录或 raw 表
-- 前端：`frontend/`（Vue 3 + Vite）只在 `--webview` 模式下嵌入，默认构建不依赖 Node；早期 Python FastAPI 实现已移出仓库（历史提交可查）
+- 形态：单进程桌面程序，无 HTTP 接口、无前端构建链；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库（历史提交可查）
 - 需求与设计文档：`docs/requirements.md`、`docs/design.md`
 - 论文：`paper/paper.md`（纯 Markdown）
 
 分层（仓库根）：
 
-- `main.go` 窗口入口（默认 `ui.View(app.View)` 原生 UI；`--webview` 用 `mygo.SetFrontend` + `protocol.HandleFunc("api", ...)`；`index` 子命令）
+- `main.go` 窗口入口（`ui.View(app.View)` 原生 UI；`index` 子命令）
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL、目录探测 `Detect`（先锁文件后清单，规则见 `detect.go`）
 - `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；添加项目支持「选择文件夹…」（`mygo.Dialog.Open` 在 goroutine 中调用，`c.Post` 回 UI 线程，弹窗期间禁用）与路径变化自动识别生态（`Detect`，可手动覆盖，同一路径不重复覆盖；选择/输入路径与识别规则见 README）；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
-- `internal/service/` 项目添加/扫描/删除，原生 UI 与 API 共用
+- `internal/service/` 项目添加/扫描（原生 UI 直接调用）
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
 - `internal/osv/` 匹配、严重级别、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
-- `internal/api/` 路由层（WebView 模式的 7 个接口，`/api/v1` 返回约定见设计文档）
 - `internal/osvindex/` CLI 逻辑（`index update / list`，由 `main.go` 的 `index` 子命令调用）
 - `internal/store/` 数据层（modernc.org/sqlite）
-- `internal/web/` 嵌入 `frontend/dist`（仅 `--webview` 使用，由 `scripts/build.ps1 -WithWebview` 复制到 `internal/web/static/`）
 - `internal/paths/` 仓库根与数据路径解析
 
 ## 3. 构建与运行命令
 
-从源码构建依赖：Go 1.27+ 在 PATH 中（本机在 `E:\Dev\go\bin`）；只有 `-WithWebview` 重建嵌入前端时才需要 Node.js 20+ 与 pnpm。
+从源码构建依赖：Go 1.27+ 在 PATH 中（本机在 `E:\Dev\go\bin`）。
 
 数据准备与同步：
 
@@ -43,9 +41,8 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 构建与运行：
 
-- 构建：`pwsh -File scripts/build.ps1`（只编译 Go，输出单一 `dist/sbom-impact.exe`，`-ldflags "-H=windowsgui"`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
-- 运行（默认原生 UI）：`dist\sbom-impact.exe`
-- WebView 模式（可选）：`dist\sbom-impact.exe --webview`
+- 构建：`pwsh -File scripts/build.ps1`（输出单一 `dist/sbom-impact.exe`，`-ldflags "-H=windowsgui"`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
+- 运行：`dist\sbom-impact.exe`
 - 测试：`go test ./...`；静态检查 `go vet ./...`
 
 ## 4. 红线与禁区
@@ -68,9 +65,9 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
   - `records` 只做同步状态（id + modified），不存原始 JSON；withdrawn 记录仍写入 `records`，但不生成 `vulns` 行、不参与匹配；将来 schema 变更重建靠 `index update --force` 重下，旧 v2 文件按版本不匹配当作未准备并触发全量重建
   - `vulns.entry` 紧凑 JSON：`s/sev/u/r/v`
   - CSV 同步：`modified_id.csv` 先插入临时表 `incoming(id, modified)`，再与 `records` 做集合差（轻量只读水位线以上，完整 diff 额外删除远端已无的 ID）
-- 现有兼容值：`npm` / `pypi` 的 projects.ecosystem 存储值、索引文件名 `npm.sqlite` / `pypi.sqlite` 与 API/DB 契约不变
-- API 路径前缀：`/api/v1`（WebView 模式经 MyGO `api` 自定义协议提供；原生 UI 直接调用 `internal/service`，行为一致）
-- 核心接口：`POST/GET /projects`、`DELETE /projects/{id}`、`POST /projects/{id}/scan`、`GET /projects/{id}/snapshots`、`GET /reports/impact`、`GET /reports/vulns/{osv_id}`
-- 数据返回约定：成功直接返回 JSON 对象，列表用 `{"items": [...]}`；错误 `{"detail": "..."}`；时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`
-- 扫描接口：`warning` 非空时表示本次未做漏洞匹配（如该生态本地 OSV 漏洞库未准备，提示到「漏洞库」页一键更新或运行 `index update`）
-- 添加项目：路径可选文件夹或手输；路径变化时自动识别生态，锁文件优先于清单文件（固定顺序见 `internal/ecosystem/detect.go` 与 README），成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径变化时重新识别。WebView 的 `/api/v1` 仍只接收显式 `ecosystem` 字段，不做自动识别。
+- 现有兼容值：`npm` / `pypi` 的 projects.ecosystem 存储值、数据文件名 `npm.sqlite` / `pypi.sqlite` 不变
+- 核心服务接口（`internal/service`）：`CreateProject(st, CreateInput{Name, Path, Ecosystem}) (store.Project, error)`；`ScanProject(st, projectID) (ScanResult, error)`，`ScanResult` 含 `SnapshotID / Status / ComponentCount / VulnCount / Error / Warning`
+- 报告与数据访问：`report.ImpactReport(st, Filters{ProjectID, Severity, OsvID, Component}) (Impact, error)`、`report.VulnDetail(st, osvID) (*Item, error)`；`store` 提供 `ListProjects`、`GetProject`、`DeleteProject`、`ListSnapshots`、`ListAllSnapshots`
+- 数据约定：时间统一 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`；扫描结果与报告结构体带 JSON 标签
+- 扫描：`warning` 非空时表示本次未做漏洞匹配（如该生态本地 OSV 漏洞库未准备，提示到「漏洞库」页一键更新或运行 `index update`）
+- 添加项目：路径可选文件夹或手输；路径变化时自动识别生态，锁文件优先于清单文件（固定顺序见 `internal/ecosystem/detect.go` 与 README），成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径变化时重新识别。

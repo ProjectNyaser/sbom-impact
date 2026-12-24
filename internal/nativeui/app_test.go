@@ -188,7 +188,7 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 		t.Fatalf("severity labels: %q", tt.Texts())
 	}
 
-	// Filter by component name (debounced 300 ms like the web frontend).
+	// Filter by component name (debounced 300 ms).
 	if err := tt.Focus("组件名"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,6 @@
 // Package nativeui is the MyGO native UI of sbom-impact: the four pages
 // (projects, impact report, snapshot history, vulnerability library) drawn by
-// package ui, without a webview.
+// package ui.
 package nativeui
 
 import (

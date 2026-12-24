@@ -12,11 +12,10 @@
 
 ## 技术栈
 
-- 桌面端：Go 1.27+（纯 Go，无 cgo）+ MyGO（`github.com/egoist/mygo`）；默认原生 UI，`--webview` 可选 WebView 承载早期 Vue 前端
+- 桌面端：Go 1.27+（纯 Go，无 cgo）+ MyGO（`github.com/egoist/mygo`）；界面由 MyGO 原生 UI 直接绘制，不监听端口
 - 数据层：SQLite（`modernc.org/sqlite`，纯 Go 驱动）
 - 漏洞数据：每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`）；`index update / list` 管理下载、同步与状态
 - 生态：`internal/ecosystem` 组件注册表（`ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`），新增生态只需注册组件
-- 前端：`frontend/`（Vue 3 + Vite）仅用于 `--webview` 模式；默认构建不依赖 Node
 
 ## 生态支持（16 个内置生态）
 
@@ -59,10 +58,10 @@ sbom-impact/
 ├── AGENTS.md            # 给 AI 的项目说明书
 ├── README.md            # 项目简介与启动方式
 ├── go.mod               # module sbom-impact
-├── main.go              # 默认原生 UI；--webview 可选；index 子命令
+├── main.go              # 原生 UI 入口；index 子命令
 ├── docs/
 │   ├── requirements.md  # 需求分析
-│   └── design.md        # 系统设计：架构、表结构、API、OSV 单文件
+│   └── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
 ├── paper/
 ├── internal/
 │   ├── ecosystem/       # 生态组件接口、注册表、16 个生态解析器、规范化、版本比较、PURL、目录探测
@@ -72,11 +71,8 @@ sbom-impact/
 │   ├── report/          # 影响面聚合与排序
 │   ├── service/         # 项目添加 / 扫描 / 删除
 │   ├── nativeui/        # 原生 UI：项目、报告、快照历史、漏洞库
-│   ├── api/             # /api/v1 七个接口（--webview 模式）
 │   ├── osvindex/        # index 子命令逻辑（update / list）
 │   ├── paths/           # 仓库根与数据路径解析
-│   └── web/             # 嵌入前端静态资源（build.ps1 -WithWebview 生成）
-├── frontend/            # Vue 3 前端（仅 --webview 时嵌入）
 ├── scripts/build.ps1
 ├── data/                # SQLite 数据库与各生态 OSV 数据（不入库）
 └── dist/                # 构建产物 sbom-impact.exe（不入库）
@@ -84,30 +80,25 @@ sbom-impact/
 
 ## 构建与运行
 
-从源码构建依赖：Go 1.27+（在 PATH 中）。只有需要 `--webview` 嵌入前端时才加 `-WithWebview`，那时才需要 Node.js 20+ 与 pnpm。直接运行已构建的 exe 不需要 Node.js。
+从源码构建只需要 Go 1.27+（在 PATH 中）。直接运行已构建的 exe 不需要任何运行时。
 
 ```powershell
-# 1) 构建（只编译 Go，输出 dist/sbom-impact.exe）
+# 1) 构建（输出 dist/sbom-impact.exe）
 pwsh -File scripts/build.ps1
-#    需要 --webview 的嵌入前端时：先 pnpm build 再拷进 internal/web/static
-pwsh -File scripts/build.ps1 -WithWebview
 
 # 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）
 #    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出
 dist\sbom-impact.exe index update --ecosystem all | Out-String      # 首次下载 all.zip，之后默认增量（或逗号分隔 id）
 dist\sbom-impact.exe index list | Out-String                       # 表格列出各生态状态 / 记录数 / 条目数 / 文件大小
 
-# 3) 运行（默认原生 UI：不启动 WebView，不监听端口）
+# 3) 运行（原生 UI，不监听端口）
 dist\sbom-impact.exe
-
-#    可选：WebView 模式（嵌入 Vue 前端，静态资源走 mygo 方案，/api/v1 走 api 方案）
-dist\sbom-impact.exe --webview
 
 # 4) 测试
 go test ./...
 ```
 
-`dist/sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行（或 `--webview`）打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `dist\sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
+`dist/sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `dist\sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
 
 ### index update 同步策略
 
@@ -125,7 +116,7 @@ go test ./...
 - 数据库：默认 `data/sbom_impact.db`，`DATABASE_URL=sqlite:///...` 可覆盖；旧的 `projects.ecosystem` CHECK 约束会在打开时自动迁移，旧 npm/pypi 数据保留。
 - `SBOM_IMPACT_ROOT` 可显式指定仓库根目录。
 - 扫描时若该生态没有可读的 OSV 数据文件，扫描仍成功但带 `warning`：提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
-- 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `data/osv`）后运行 `go test ./internal/api -run TestRealDataProjects -v`。
+- 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `data/osv`）后运行 `go test ./internal/service -run TestRealDataProjects -v`。
 
 ### 原生 UI 的「漏洞库」页
 

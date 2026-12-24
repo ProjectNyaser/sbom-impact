@@ -224,7 +224,7 @@ func (a *App) reportPane(c *ui.Context) {
 			}
 		}
 		// Project and severity apply at once; the two text filters wait 300 ms
-		// after the last keystroke, like the web frontend.
+		// after the last keystroke.
 		ui.Watch(func() filterKey {
 			return filterKey{project: a.filterProject.Get(), severity: a.filterSeverity.Get()}
 		}, func(_, _ filterKey) {
