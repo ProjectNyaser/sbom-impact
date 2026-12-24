@@ -7,67 +7,19 @@ import (
 	"testing"
 )
 
-func writeMarker(t *testing.T, dir, name string) {
-	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+func TestRootDefaultsToExecutableDir(t *testing.T) {
+	t.Setenv("SBOM_IMPACT_ROOT", "")
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	want := filepath.Clean(filepath.Dir(exe))
+	if got := Root(); got != want {
+		t.Fatalf("Root() = %q, want executable dir %q", got, want)
 	}
 }
 
-func TestFindDevRootRequiresBothMarkers(t *testing.T) {
-	root := t.TempDir()
-	writeMarker(t, root, "AGENTS.md")
-	if got := findDevRoot(root); got != "" {
-		t.Fatalf("findDevRoot with only AGENTS.md = %q, want empty", got)
-	}
-	if got := resolveRoot(root); got != filepath.Clean(root) {
-		t.Fatalf("resolveRoot with only AGENTS.md = %q, want %q", got, filepath.Clean(root))
-	}
-}
-
-func TestFindDevRootBothMarkers(t *testing.T) {
-	root := t.TempDir()
-	writeMarker(t, root, "AGENTS.md")
-	writeMarker(t, root, "go.mod")
-	if got := findDevRoot(root); got != filepath.Clean(root) {
-		t.Fatalf("findDevRoot = %q, want %q", got, filepath.Clean(root))
-	}
-}
-
-func TestFindDevRootNearestWins(t *testing.T) {
-	outer := t.TempDir()
-	writeMarker(t, outer, "AGENTS.md")
-	writeMarker(t, outer, "go.mod")
-	inner := filepath.Join(outer, "nested", "repo")
-	writeMarker(t, inner, "AGENTS.md")
-	writeMarker(t, inner, "go.mod")
-	leaf := filepath.Join(inner, "cmd", "app")
-	if err := os.MkdirAll(leaf, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if got := findDevRoot(leaf); got != filepath.Clean(inner) {
-		t.Fatalf("findDevRoot = %q, want nearest %q", got, filepath.Clean(inner))
-	}
-}
-
-func TestResolveRootFallsBackToStart(t *testing.T) {
-	dir := t.TempDir()
-	leaf := filepath.Join(dir, "a", "b")
-	if err := os.MkdirAll(leaf, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if got := findDevRoot(leaf); got != "" {
-		t.Fatalf("findDevRoot = %q, want empty", got)
-	}
-	if got := resolveRoot(leaf); got != filepath.Clean(leaf) {
-		t.Fatalf("resolveRoot = %q, want %q", got, filepath.Clean(leaf))
-	}
-}
-
-func TestRootEnvOverride(t *testing.T) {
+func TestRootEnvOverrides(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SBOM_IMPACT_ROOT", dir)
 	if got := Root(); got != filepath.Clean(dir) {
