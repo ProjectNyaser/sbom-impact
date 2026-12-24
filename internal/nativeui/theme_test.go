@@ -12,11 +12,11 @@ func TestThemesCopyHanaPalettes(t *testing.T) {
 	if warm.Dark {
 		t.Fatal("warm paper must be a light theme")
 	}
-	if warm.Background != s.Hex("#F5EFE4") || warm.Surface != s.Hex("#FBF7EE") ||
-		warm.Text != s.Hex("#2A2622") || warm.TextMuted != s.Hex("#4A433C") ||
-		warm.Border != s.Hex("#D8CFBE") || warm.Accent != s.Hex("#537D96") ||
-		warm.AccentHover != s.Hex("#3F6179") || warm.Danger != s.Hex("#8B2C1F") ||
-		warm.Success != s.Hex("#4A6B4A") || warm.Radius != 3 {
+	if warm.Background != s.Hex("#F8F4ED") || warm.Surface != s.Hex("#FCFAF5") ||
+		warm.Text != s.Hex("#3B3D3F") || warm.TextMuted != s.Hex("#6B6F73") ||
+		warm.Border != s.RGBA(122, 96, 88, 0.18) || warm.Accent != s.Hex("#537D96") ||
+		warm.AccentHover != s.Hex("#456A80") || warm.Danger != s.Hex("#8B3A3A") ||
+		warm.Success != s.Hex("#7BAE7F") || warm.Radius != 3 {
 		t.Fatalf("warm paper tokens do not match Hana: %+v", warm)
 	}
 
@@ -40,7 +40,7 @@ func TestNativeThemeToggle(t *testing.T) {
 	if app.currentTheme() != warmPaperTheme || !tt.HasText("青夜") {
 		t.Fatalf("default theme should be warm paper with a midnight switch: %q", tt.Texts())
 	}
-	if p := tt.Image().RGBAAt(5, 5); p.R != 0xF5 || p.G != 0xEF || p.B != 0xE4 {
+	if p := tt.Image().RGBAAt(5, 5); p.R != 0xF8 || p.G != 0xF4 || p.B != 0xED {
 		t.Fatalf("warm paper background pixel = %#v", p)
 	}
 	if err := tt.Click("切换主题"); err != nil {

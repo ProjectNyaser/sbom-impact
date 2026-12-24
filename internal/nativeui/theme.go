@@ -5,9 +5,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The palettes mirror Hana's "新暖纸" (warm-paper) and "青夜" (midnight)
-// themes: warm paper background with ink text and a seal-blue accent, and a
-// neutral deep blue-gray night theme with an Evergarden accent.
+// The palettes mirror Hana's "暖纸" (warm-paper) and "青夜" (midnight) themes:
+// a soft warm-paper background with ink text, warm translucent borders and a
+// seal-blue accent, plus a neutral deep blue-gray night theme.
 var (
 	warmPaperTheme = buildWarmPaperTheme()
 	midnightTheme  = buildMidnightTheme()
@@ -16,26 +16,28 @@ var (
 func buildWarmPaperTheme() *ui.Theme {
 	t := *ui.LightTheme()
 	t.Dark = false
-	t.Background = s.Hex("#F5EFE4")
-	t.Surface = s.Hex("#FBF7EE")
-	t.SurfaceHover = s.Hex("#F2EBDD")
-	t.SurfacePressed = s.Hex("#E9E1D3")
-	t.Border = s.Hex("#D8CFBE")
-	t.BorderStrong = s.Hex("#8F867B")
-	t.Text = s.Hex("#2A2622")
-	t.TextMuted = s.Hex("#4A433C")
+	// Hana Warm Paper tokens: --bg, --bg-card, --sidebar-bg, --border, --text,
+	// --text-muted, --accent / --accent-hover and --green / --danger.
+	t.Background = s.Hex("#F8F4ED")
+	t.Surface = s.Hex("#FCFAF5")
+	t.SurfaceHover = s.Hex("#F4F0EA")
+	t.SurfacePressed = s.Hex("#EDE8DF")
+	t.Border = s.RGBA(122, 96, 88, 0.18)
+	t.BorderStrong = s.RGBA(122, 96, 88, 0.34)
+	t.Text = s.Hex("#3B3D3F")
+	t.TextMuted = s.Hex("#6B6F73")
 	t.Accent = s.Hex("#537D96")
-	t.AccentHover = s.Hex("#3F6179")
-	t.AccentPressed = s.Hex("#335063")
-	t.AccentText = s.Hex("#FBF7EE")
-	t.Danger = s.Hex("#8B2C1F")
+	t.AccentHover = s.Hex("#456A80")
+	t.AccentPressed = s.Hex("#3A5C70")
+	t.AccentText = s.Hex("#FCFAF5")
+	t.Danger = s.Hex("#8B3A3A")
 	t.Warning = s.Hex("#9A6B2F")
-	t.Success = s.Hex("#4A6B4A")
-	t.Selection = s.RGBA(83, 125, 150, 0.18)
+	t.Success = s.Hex("#7BAE7F")
+	t.Selection = s.RGBA(83, 125, 150, 0.10)
 	t.Focus = s.Hex("#537D96")
-	t.Scrollbar = s.RGBA(74, 67, 60, 0.28)
-	t.Inverse = s.Hex("#2A2622")
-	t.InverseText = s.Hex("#FBF7EE")
+	t.Scrollbar = s.RGBA(107, 111, 115, 0.32)
+	t.Inverse = s.Hex("#2B3A4E")
+	t.InverseText = s.Hex("#FCFAF5")
 	t.Radius = 3
 	return &t
 }
