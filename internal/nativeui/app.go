@@ -34,7 +34,10 @@ type App struct {
 	// depending on any changing state.
 	mount *ui.Signal[int]
 
-	darkTheme *ui.Signal[bool]
+	themeMode     *ui.Signal[string]
+	systemDark    *ui.Signal[bool]
+	themeIsDark   func() bool
+	themeSourceFn func(string)
 
 	projects       *ui.Signal[[]store.ProjectSummary]
 	projectsError  *ui.Signal[string]
@@ -104,7 +107,8 @@ func New(st *store.Store) *App {
 		scanJobs:        map[int64]uint64{},
 		tab:             ui.NewSignal(0),
 		mount:           ui.NewSignal(0),
-		darkTheme:       ui.NewSignal(false),
+		themeMode:       ui.NewSignal(themeModeSystem),
+		systemDark:      ui.NewSignal(false),
 		projects:        ui.NewSignalFunc([]store.ProjectSummary{}, nil),
 		projectsError:   ui.NewSignal(""),
 		formName:        ui.NewSignal(""),

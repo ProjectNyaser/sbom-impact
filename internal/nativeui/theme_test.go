@@ -33,31 +33,70 @@ func TestThemesCopyHanaPalettes(t *testing.T) {
 	}
 }
 
-func TestNativeThemeToggle(t *testing.T) {
+func TestNativeThemeModes(t *testing.T) {
 	app := setupNative(t)
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-	if app.currentTheme() != warmPaperTheme || !tt.HasText("青夜") {
-		t.Fatalf("default theme should be warm paper with a midnight switch: %q", tt.Texts())
+	if app.themeMode.Get() != themeModeSystem || app.currentTheme() != warmPaperTheme {
+		t.Fatalf("default should follow a light system with warm paper: mode=%q", app.themeMode.Get())
 	}
 	if p := tt.Image().RGBAAt(5, 5); p.R != 0xF8 || p.G != 0xF4 || p.B != 0xED {
 		t.Fatalf("warm paper background pixel = %#v", p)
 	}
-	if err := tt.Click("切换主题"); err != nil {
+
+	if err := tt.Click("深色主题"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !app.darkTheme.Get() || app.currentTheme() != midnightTheme || !tt.HasText("暖纸") {
-		t.Fatalf("theme did not switch to midnight: %q", tt.Texts())
+	if app.themeMode.Get() != themeModeDark || app.currentTheme() != midnightTheme {
+		t.Fatalf("dark mode did not switch to midnight: %q", app.themeMode.Get())
 	}
 	if p := tt.Image().RGBAAt(5, 5); p.R != 0x38 || p.G != 0x3E || p.B != 0x43 {
 		t.Fatalf("midnight background pixel = %#v", p)
 	}
-	if err := tt.Click("切换主题"); err != nil {
+
+	if err := tt.Click("跟随系统"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if app.currentTheme() != warmPaperTheme || !tt.HasText("青夜") {
-		t.Fatalf("theme did not switch back to warm paper: %q", tt.Texts())
+	app.systemDark.Set(true)
+	tt.Frame()
+	if app.themeMode.Get() != themeModeSystem || app.currentTheme() != midnightTheme {
+		t.Fatalf("follow-system with a dark system should be midnight")
+	}
+	app.systemDark.Set(false)
+	tt.Frame()
+	if app.currentTheme() != warmPaperTheme {
+		t.Fatalf("follow-system with a light system should be warm paper")
+	}
+
+	app.systemDark.Set(true)
+	if err := tt.Click("浅色主题"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.currentTheme() != warmPaperTheme {
+		t.Fatal("explicit light mode must override a dark system")
+	}
+}
+
+func TestBindSystemTheme(t *testing.T) {
+	app := setupNative(t)
+	dark := true
+	var sources []string
+	app.BindSystemTheme(
+		func() bool { return dark },
+		func(fn func()) func() { return func() {} },
+		func(mode string) { sources = append(sources, mode) },
+	)
+	if app.currentTheme() != midnightTheme {
+		t.Fatal("follow-system should pick midnight on a dark system")
+	}
+	app.setThemeMode(themeModeLight)
+	if app.currentTheme() != warmPaperTheme {
+		t.Fatal("light mode should pick warm paper")
+	}
+	if len(sources) != 2 || sources[0] != themeModeSystem || sources[1] != themeModeLight {
+		t.Fatalf("theme source calls = %v", sources)
 	}
 }

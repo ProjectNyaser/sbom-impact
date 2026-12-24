@@ -107,6 +107,11 @@ func main() {
 	}
 
 	mygo.App.WhenReady(func() {
+		app.BindSystemTheme(
+			func() bool { return mygo.Theme.IsDark() },
+			func(fn func()) func() { return mygo.Theme.OnUpdated(fn) },
+			func(mode string) { mygo.Theme.SetSource(mygo.ThemeSource(mode)) },
+		)
 		if h, err := setupTray(openMainWindow, func() { mygo.App.Quit() }); err != nil {
 			log.Printf("tray unavailable: %v", err)
 		} else {

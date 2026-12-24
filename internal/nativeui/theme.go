@@ -71,11 +71,86 @@ func buildMidnightTheme() *ui.Theme {
 	return &t
 }
 
+const (
+	themeModeLight  = "light"
+	themeModeDark   = "dark"
+	themeModeSystem = "system"
+)
+
+func (a *App) effectiveDark() bool {
+	switch a.themeMode.Get() {
+	case themeModeLight:
+		return false
+	case themeModeDark:
+		return true
+	default:
+		return a.systemDark.Get()
+	}
+}
+
 func (a *App) currentTheme() *ui.Theme {
-	if a.darkTheme.Get() {
+	if a.effectiveDark() {
 		return midnightTheme
 	}
 	return warmPaperTheme
+}
+
+// BindSystemTheme connects MyGO's appearance module so the follow-system mode
+// tracks the desktop and the explicit modes also steer the window chrome.
+func (a *App) BindSystemTheme(isDark func() bool, onUpdated func(func()) func(), setSource func(string)) {
+	a.themeSourceFn = setSource
+	a.themeIsDark = isDark
+	if isDark != nil {
+		a.systemDark.Set(isDark())
+	}
+	if onUpdated != nil {
+		onUpdated(func() {
+			if isDark != nil {
+				a.systemDark.Set(isDark())
+			}
+		})
+	}
+	if setSource != nil {
+		setSource(a.themeMode.Peek())
+	}
+}
+
+func (a *App) setThemeMode(mode string) {
+	switch mode {
+	case themeModeLight, themeModeDark, themeModeSystem:
+	default:
+		return
+	}
+	a.themeMode.Set(mode)
+	if a.themeSourceFn != nil {
+		a.themeSourceFn(mode)
+	}
+	if mode == themeModeSystem && a.themeIsDark != nil {
+		a.systemDark.Set(a.themeIsDark())
+	}
+}
+
+var (
+	sunIcon    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>`))
+	moonIcon   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`))
+	systemIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>`))
+)
+
+func themeModeButton(a *App, mode, label string, icon *ui.SVG) {
+	ui.ButtonBase().Label(label).
+		Style(
+			s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(5, 6), s.Radius(5),
+			s.Dynamic(func() s.Attr {
+				if a.themeMode.Get() == mode {
+					return s.Of(s.Background(s.Palette.Selection), s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent))
+				}
+				return s.Of(s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.TextMuted))
+			}),
+		).
+		OnClick(func() { a.setThemeMode(mode) }).
+		Children(func() {
+			ui.Icon(icon).Style(s.Width(15), s.Height(15))
+		})
 }
 
 func themeRadius() float32 {
