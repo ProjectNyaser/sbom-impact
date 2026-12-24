@@ -41,7 +41,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 构建与运行：
 
-- 构建：`go generate ./...`（执行 `main.go` 里的 `//go:generate go build -trimpath -ldflags=-H=windowsgui -o dist/sbom-impact.exe .`，输出单一 `dist/sbom-impact.exe`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
+- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 为 `go build -trimpath -ldflags=-H=windowsgui -o dist/sbom-impact.exe .`，其他平台为 `go build -trimpath -o dist/sbom-impact .`；输出单一可执行文件，Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
 - 运行：`dist\sbom-impact.exe`
 - 测试：`go test ./...`；静态检查 `go vet ./...`
 

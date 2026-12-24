@@ -58,7 +58,9 @@ sbom-impact/
 ├── AGENTS.md            # 给 AI 的项目说明书
 ├── README.md            # 项目简介与启动方式
 ├── go.mod               # module sbom-impact
-├── main.go              # 原生 UI 入口；index 子命令；//go:generate 构建指令
+├── main.go              # 原生 UI 入口；index 子命令
+├── generate_windows.go  # //go:generate：Windows 输出 dist/sbom-impact.exe（-H=windowsgui）
+├── generate_other.go    # //go:generate：其他平台输出 dist/sbom-impact
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   └── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -82,7 +84,7 @@ sbom-impact/
 从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本。直接运行已构建的 exe 不需要任何运行时。
 
 ```powershell
-# 1) 构建（执行 main.go 里的 //go:generate：go build -trimpath -ldflags=-H=windowsgui -o dist/sbom-impact.exe .）
+# 1) 构建（执行 generate_*.go 里的 //go:generate，按当前 GOOS 选择：Windows 输出 dist/sbom-impact.exe，其他平台输出 dist/sbom-impact）
 go generate ./...
 
 # 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）

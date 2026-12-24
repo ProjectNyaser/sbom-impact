@@ -249,8 +249,8 @@ flowchart TB
 
 ## 6.1 运行环境要求
 
-- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，执行 `main.go` 里的 `//go:generate` 指令，不依赖平台专用脚本或 Node
-- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，即执行 `main.go` 中 `//go:generate go build -trimpath -ldflags=-H=windowsgui -o dist/sbom-impact.exe .`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
+- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，按当前 GOOS 执行 `generate_windows.go`（`-H=windowsgui`，输出 `dist/sbom-impact.exe`）或 `generate_other.go`（输出 `dist/sbom-impact`）里的 `//go:generate` 指令，不依赖平台专用脚本或 Node；交叉编译可用 `GOOS=linux go generate ./...`（已验 linux / darwin 编译通过，运行时仍只在 Windows 上实机验证）
+- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，执行 `generate_windows.go` / `generate_other.go` 里的 `//go:generate go build ...`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
 - **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新，每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
 - **图形环境**：界面由 MyGO 原生绘制，不依赖浏览器、WebView 或系统 WebView2 Runtime
@@ -264,7 +264,7 @@ flowchart TB
 git clone https://github.com/ProjectNyaser/sbom-impact.git
 cd sbom-impact
 
-# 2. 可选：从源码构建（go generate 执行 main.go 的 //go:generate，输出 dist/sbom-impact.exe）
+# 2. 可选：从源码构建（go generate 按 GOOS 执行 //go:generate：Windows 输出 dist/sbom-impact.exe，其他平台输出 dist/sbom-impact）
 #    只需要 Go 1.27+；直接使用预构建 exe 可跳过此步
 go generate ./...
 
