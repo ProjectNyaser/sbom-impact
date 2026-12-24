@@ -143,7 +143,7 @@ func (a *App) startIndexOp(c *ui.Context, initial string, work func(report func(
 }
 
 func (a *App) indexPane(c *ui.Context) {
-	ui.Watch(func() int { return 3 }, func(_, _ int) {
+	ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) {
 		if !a.indexBusy.Peek() {
 			a.reloadIndex()
 		}

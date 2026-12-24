@@ -436,7 +436,8 @@ func (a *App) projectNameByID(idStr string) string {
 	if idStr == "" {
 		return "全部项目"
 	}
-	for _, project := range a.projects.Get() {
+	// Called while building select/row labels outside a reactive binding.
+	for _, project := range a.projects.Peek() {
 		if projectIDString(project.ID) == idStr {
 			return project.Name
 		}
