@@ -1,5 +1,14 @@
-// Package paths resolves the repository root, SQLite database and OSV data
-// directory.
+// Package paths resolves the runtime data locations: the application root,
+// SQLite database, OSV data directory and log files.
+//
+// Root resolution order:
+//  1. SBOM_IMPACT_ROOT (absolute, or a relative path resolved against the
+//     working directory).
+//  2. The executable's own directory (installed/portable mode: data/ lands next
+//     to the binary regardless of the shortcut's working directory). In a
+//     development checkout the build output sits in the repository root, so the
+//     same rule resolves to the repo root there.
+//  3. The current working directory when os.Executable fails.
 package paths
 
 import (
@@ -8,9 +17,7 @@ import (
 	"strings"
 )
 
-// Root returns the repository root. SBOM_IMPACT_ROOT overrides discovery; otherwise
-// the directory is found by walking up from the executable, then from the working
-// directory, looking for AGENTS.md.
+// Root returns the application root used to resolve data paths.
 func Root() string {
 	if raw := strings.TrimSpace(os.Getenv("SBOM_IMPACT_ROOT")); raw != "" {
 		if filepath.IsAbs(raw) {
@@ -22,32 +29,12 @@ func Root() string {
 		return filepath.Clean(raw)
 	}
 	if exe, err := os.Executable(); err == nil {
-		if root := findRoot(filepath.Dir(exe)); root != "" {
-			return root
-		}
+		return filepath.Clean(filepath.Dir(exe))
 	}
 	if cwd, err := os.Getwd(); err == nil {
-		if root := findRoot(cwd); root != "" {
-			return root
-		}
-		return cwd
+		return filepath.Clean(cwd)
 	}
 	return "."
-}
-
-func findRoot(start string) string {
-	dir := filepath.Clean(start)
-	for i := 0; i < 8; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
 }
 
 func resolveFromRoot(raw string) string {
