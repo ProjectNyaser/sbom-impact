@@ -37,11 +37,11 @@ func TestLoadDefaultsWithoutFile(t *testing.T) {
 	if cfg != want {
 		t.Fatalf("Load = %+v, want %+v", cfg, want)
 	}
-	if want.PollSeconds != 10 || !want.AutoUpdate || want.AutoUpdateHours != 6 {
-		t.Fatalf("Default() = %+v, want 10/true/6", want)
+	if want.PollSeconds != 60 || !want.AutoUpdate || want.AutoUpdateHours != 6 {
+		t.Fatalf("Default() = %+v, want 60/true/6", want)
 	}
-	if got := cfg.PollInterval(); got != 10*time.Second {
-		t.Fatalf("PollInterval = %v, want 10s", got)
+	if got := cfg.PollInterval(); got != 60*time.Second {
+		t.Fatalf("PollInterval = %v, want 60s", got)
 	}
 	if got := cfg.UpdateInterval(); got != 6*time.Hour {
 		t.Fatalf("UpdateInterval = %v, want 6h", got)
@@ -78,8 +78,8 @@ func TestLoadFileDisablesAutoUpdate(t *testing.T) {
 	if cfg.AutoUpdateHours != 12 {
 		t.Fatalf("AutoUpdateHours = %d, want 12", cfg.AutoUpdateHours)
 	}
-	if cfg.PollSeconds != 10 {
-		t.Fatalf("PollSeconds = %d, want default 10", cfg.PollSeconds)
+	if cfg.PollSeconds != 60 {
+		t.Fatalf("PollSeconds = %d, want default 60", cfg.PollSeconds)
 	}
 	if got := cfg.UpdateInterval(); got != 0 {
 		t.Fatalf("UpdateInterval = %v, want 0", got)

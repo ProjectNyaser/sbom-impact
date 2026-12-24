@@ -23,7 +23,7 @@ flowchart LR
 ```
 
 - 桌面端：纯 Go + MyGO 单进程应用，无 cgo，不监听端口。MyGO 原生 UI 直接绘制四个页面（项目、影响面报告、快照历史、漏洞库），无 WebView、无前端构建链。
-- 常驻自动化：窗口运行期间同一进程内运行 `internal/automation`，启动先对账，之后每 `poll_seconds`（默认 10 秒）比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；每 `auto_update_hours`（默认 6 小时）对已有本地数据库的生态做一次增量更新，更新后自动重扫受影响项目；运行状态显示在窗口页头。窗口关闭时若托盘可用则隐藏到托盘继续运行，托盘菜单可打开主窗口或退出；托盘不可用则关窗即退出。
+- 常驻自动化：窗口运行期间同一进程内运行 `internal/automation`，启动先对账，之后每 `poll_seconds`（默认 60 秒）比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；每 `auto_update_hours`（默认 6 小时）对已有本地数据库的生态做一次增量更新，更新后自动重扫受影响项目；运行状态显示在窗口页头。窗口关闭时若托盘可用则隐藏到托盘继续运行，托盘菜单可打开主窗口或退出；托盘不可用则关窗即退出。
 - 运行环境约定：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd（不嗅探开发标记；开发时 exe 建在仓库根）；配置 `data/config.json` + 环境变量；日志 `data/logs/app.log` 1 MiB 轮转；原生 UI 默认暖纸主题，可切青夜。
 - 服务层与逻辑层：`internal/service` 提供项目添加与扫描，界面直接调用；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
 - 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，只存同步状态 `records` 与匹配用 `vulns`，不存原始 JSON），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
@@ -53,7 +53,7 @@ flowchart LR
 | 逻辑层 | `internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
 | 数据层 | `internal/store/` | SQLite 表读写（modernc.org/sqlite，旧 ecosystem CHECK 与旧 snapshots 缺的指纹列自动迁移） |
 | 配置与日志 | `internal/config/`、`internal/paths/` | `data/config.json` + 环境变量覆盖（`poll_seconds` / `auto_update` / `auto_update_hours`）；数据根（`SBOM_IMPACT_ROOT` > exe 目录 > cwd）；`data/logs/app.log` 落盘与 1 MiB 轮转 |
-| 常驻自动化 | `internal/automation/` | 进程内单 goroutine 服务：启动对账、每 10 秒指纹轮询、变化才重扫、每 6 小时对已就绪生态增量更新、状态供页头显示 |
+| 常驻自动化 | `internal/automation/` | 进程内单 goroutine 服务：启动对账、每 60 秒指纹轮询、变化才重扫、每 6 小时对已就绪生态增量更新、状态供页头显示 |
 | 漏洞库同步 | `internal/osvindex/`、`internal/osv/fetch.go`、`index.go`、`update.go` | 下载 all.zip、写单文件 `records + vulns + meta`、集合同构 CSV 增量/全量 diff、状态查询 |
 
 应用是单进程桌面程序，界面直接调用内部包函数，不提供 HTTP 接口；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库。

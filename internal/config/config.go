@@ -23,7 +23,7 @@ type Config struct {
 // Default returns the built-in configuration.
 func Default() Config {
 	return Config{
-		PollSeconds:     10,
+		PollSeconds:     60,
 		AutoUpdate:      true,
 		AutoUpdateHours: 6,
 	}

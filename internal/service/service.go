@@ -95,7 +95,14 @@ type ScanResult struct {
 // database. sourceHash is "" when the ecosystem is unknown or no lockfile
 // exists; osvStamp is "" when the OSV database is missing or unreadable.
 func Fingerprint(project store.Project) (sourceHash, osvStamp string) {
-	return lockfilesHash(project), osv.DataStamp(project.Ecosystem)
+	return LockfileHash(project), osv.DataStamp(project.Ecosystem)
+}
+
+// LockfileHash returns just the source half of Fingerprint: the sha256 over
+// the ecosystem lockfiles. Automation pairs it with one cached DataStamp per
+// ecosystem instead of reopening each OSV database for every project.
+func LockfileHash(project store.Project) string {
+	return lockfilesHash(project)
 }
 
 func lockfilesHash(project store.Project) string {

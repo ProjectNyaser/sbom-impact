@@ -24,7 +24,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL、目录探测 `Detect`（先锁文件后清单，规则见 `detect.go`）
 - `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；页头显示常驻服务状态行（每 2 秒轮询 `Status()`）与主题切换按钮（默认暖纸、可切青夜，`theme.go`）；空库时项目页提示直接给「一键下载漏洞数据（约 320 MB）」并切到漏洞库页启动全量更新；自动重扫后经 `AutomationNotify` 回到 UI 线程刷新四个页面的数据；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；添加项目支持「选择文件夹…」（`mygo.Dialog.Open` 在 goroutine 中调用，`c.Post` 回 UI 线程，弹窗期间禁用）与路径变化自动识别生态（`Detect`，可手动覆盖，同一路径不重复覆盖；选择/输入路径与识别规则见 README）；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
 - `internal/service/` 项目添加/扫描（原生 UI 直接调用）；`Fingerprint(project)` 计算锁文件 sha256 与 OSV 戳
-- `internal/automation/` 常驻服务：启动对账、每 `poll_seconds`（默认 10s）轮询指纹（变化才重扫）、每 `auto_update_hours`（默认 6h）对 `osv.DataAvailable` 的生态自动增量更新、`Status()` 供页头显示
+- `internal/automation/` 常驻服务：启动对账、每 `poll_seconds`（默认 60s）轮询指纹（变化才重扫）、每 `auto_update_hours`（默认 6h）对 `osv.DataAvailable` 的生态自动增量更新、`Status()` 供页头显示
 - `internal/config/` `data/config.json` + 环境变量覆盖：`poll_seconds`、`auto_update`、`auto_update_hours`（`SBOM_IMPACT_AUTO_UPDATE` / `SBOM_IMPACT_POLL_SECONDS` / `SBOM_IMPACT_AUTO_UPDATE_HOURS`）；非法值报错并回退默认
 - `internal/sbom/` 调用注册表生态组件生成 CycloneDX components
 - `internal/osv/` 匹配、严重级别、MAL 恶意包识别（`IsMaliciousID` / `MaliciousSeverity`）、单文件 schema（`index.go`）、状态（`info.go`）、下载与集合同构同步（`fetch.go`、`update.go`）
@@ -78,5 +78,5 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 扫描：`warning` 非空时表示本次未做漏洞匹配（如该生态本地 OSV 漏洞库未准备，提示到「漏洞库」页一键更新或运行 `index update`）
 - 常驻自动化：启动对账后在进程内单 goroutine 运行；每 `poll_seconds` 比对 `service.Fingerprint` 与最新快照的 `source_hash`/`osv_stamp`，相同就跳过、不同才调 `service.ScanProject`（自动扫描也写指纹，失败快照同样写）；手动「扫描」按钮始终追加新快照；自动更新只对 `osv.DataAvailable(id)` 的生态调用 `UpdateEcosystem`，不自动首次下载；手动更新与自动更新经 `App.UpdateIndex` 共用一把互斥锁；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新
 - 托盘与生命周期：`setupTray` 成功时关窗改为隐藏窗口并保持进程与常驻服务运行，托盘左键/菜单「打开主窗口」恢复窗口，菜单「退出」调 `mygo.App.Quit()`；托盘不可用时不拦截关窗，进程随窗口退出
-- 数据根与配置：`paths.Root()` = `SBOM_IMPACT_ROOT` > exe 目录 > cwd（不嗅探 `AGENTS.md` 等开发标记；开发时 exe 建在仓库根）；`config.Load(root)` 默认 10s / true / 6h，`data/config.json` 覆盖默认，环境变量再覆盖；日志 `data/logs/app.log` 1 MiB 轮转
+- 数据根与配置：`paths.Root()` = `SBOM_IMPACT_ROOT` > exe 目录 > cwd（不嗅探 `AGENTS.md` 等开发标记；开发时 exe 建在仓库根）；`config.Load(root)` 默认 60s / true / 6h，`data/config.json` 覆盖默认，环境变量再覆盖；日志 `data/logs/app.log` 1 MiB 轮转
 - 添加项目：路径可选文件夹或手输；路径变化时自动识别生态，锁文件优先于清单文件（固定顺序见 `internal/ecosystem/detect.go` 与 README），成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径变化时重新识别。

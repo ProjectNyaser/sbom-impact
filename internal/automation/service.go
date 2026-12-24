@@ -18,7 +18,7 @@ import (
 
 // Options configures a Service. Zero values pick the production defaults.
 type Options struct {
-	// Interval is the poll interval; <= 0 means 5s.
+	// Interval is the poll interval; <= 0 means 60s.
 	Interval time.Duration
 	// UpdateInterval is the automatic OSV update period; <= 0 disables it.
 	UpdateInterval time.Duration
@@ -62,7 +62,7 @@ type Service struct {
 // New builds a Service with defaults filled in. Call Start to run it.
 func New(st *store.Store, opts Options) *Service {
 	if opts.Interval <= 0 {
-		opts.Interval = 5 * time.Second
+		opts.Interval = 60 * time.Second
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -178,12 +178,18 @@ func (s *Service) reconcile(ctx context.Context) {
 	s.mu.Lock()
 	s.status.LastCheck = s.opts.Now()
 	s.mu.Unlock()
+	stamps := map[string]string{}
 	for _, p := range projects {
 		if ctx.Err() != nil {
 			return
 		}
 		project := store.Project{ID: p.ID, Name: p.Name, Path: p.Path, Ecosystem: p.Ecosystem, CreatedAt: p.CreatedAt}
-		sourceHash, osvStamp := service.Fingerprint(project)
+		osvStamp, cached := stamps[project.Ecosystem]
+		if !cached {
+			osvStamp = osv.DataStamp(project.Ecosystem)
+			stamps[project.Ecosystem] = osvStamp
+		}
+		sourceHash := service.LockfileHash(project)
 		latestSource, latestOsv, ok, err := s.st.LatestSnapshotFingerprints(project.ID)
 		if err != nil {
 			s.opts.Logf("automation: read fingerprints for project %d: %v", project.ID, err)

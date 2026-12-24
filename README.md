@@ -130,7 +130,7 @@ go test ./...
 - 漏洞数据目录：默认 `data/osv/`，每个生态一个文件（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_DATA_DIR` 环境变量或 `--data-dir` 可覆盖。
 - 数据库：默认 `data/sbom_impact.db`，`DATABASE_URL=sqlite:///...` 可覆盖；旧的 `projects.ecosystem` CHECK 与旧 `snapshots` 缺的指纹列会在打开时自动迁移，旧数据保留。
 - 日志：`data/logs/app.log`，超过 1 MiB 轮转为 `app.log.1`；启动信息、托盘不可用、自动化错误都写这里。
-- 配置：可选 `data/config.json`，缺省 `{"poll_seconds": 10, "auto_update": true, "auto_update_hours": 6}`；文件里的字段覆盖默认值，环境变量再覆盖文件：`SBOM_IMPACT_AUTO_UPDATE=off`、`SBOM_IMPACT_POLL_SECONDS`、`SBOM_IMPACT_AUTO_UPDATE_HOURS`。非法 JSON 或非正数会在日志里报错并回退默认值。
+- 配置：可选 `data/config.json`，缺省 `{"poll_seconds": 60, "auto_update": true, "auto_update_hours": 6}`；文件里的字段覆盖默认值，环境变量再覆盖文件：`SBOM_IMPACT_AUTO_UPDATE=off`、`SBOM_IMPACT_POLL_SECONDS`、`SBOM_IMPACT_AUTO_UPDATE_HOURS`。非法 JSON 或非正数会在日志里报错并回退默认值。
 - 扫描时若该生态没有可读的 OSV 数据文件，扫描仍成功但带 `warning`：提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
 - 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `data/osv`）后运行 `go test ./internal/service -run TestRealDataProjects -v`。
 
@@ -138,10 +138,10 @@ go test ./...
 
 应用运行期间，同一进程内的 `internal/automation` 服务一直在跑：
 
-- 启动先对账一次，之后每 `poll_seconds`（默认 10 秒）比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与最新快照里存的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并追加一条快照；旧快照没有指纹时启动后会各补扫一条。
+- 启动先对账一次，之后每 `poll_seconds`（默认 60 秒）比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与最新快照里存的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并追加一条快照；旧快照没有指纹时启动后会各补扫一条。
 - 每 `auto_update_hours`（默认 6 小时）对**已有本地数据库**的生态做一次增量更新（不自动首次下载未准备的生态），更新完自动重扫受影响项目；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关掉定时更新。
 - 手动「扫描」按钮始终追加新快照；漏洞库页的手动更新与自动更新共用同一把互斥锁，不会同时写同一个文件。
-- 页头状态行显示「自动监视中：每 10 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫/更新或最近错误也在这里。
+- 页头状态行显示「自动监视中：每 60 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫/更新或最近错误也在这里。
 - **托盘常驻**：窗口可关闭时进程不退出，而是隐藏到系统托盘继续运行常驻服务；左键点击托盘或右键菜单「打开主窗口」恢复窗口，菜单「退出」才真正结束进程。托盘创建失败时记日志并退回「关窗即退出」。不做开机自启与系统服务。
 - **自定义图标与版本信息**：窗口/任务栏、托盘与 exe 统一使用同一套图标：深墨圆角方块上的暖纸等距立方体包，被一道橙色闪电劈中（`assets/icon/`，256 PNG 内嵌给窗口、32 PNG 内嵌给托盘、多尺寸 ICO 编入 exe）；exe 文件属性带 `FileVersion` / `ProductVersion` 1.0.0 与产品名称。
 
