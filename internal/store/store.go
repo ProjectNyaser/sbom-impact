@@ -1,5 +1,5 @@
 // Package store is the SQLite data layer: projects, snapshots and vulnerability
-// hits. The schema mirrors docs/design.md and the Python backend's db.py.
+// hits. The schema mirrors docs/design.md.
 package store
 
 import (

@@ -92,8 +92,8 @@ func itoa(id float64) string {
 	return strconv.FormatInt(int64(id), 10)
 }
 
-// setupAPI creates a temp database and a temp OSV index with the same fixture
-// records as backend/tests/conftest.py.
+// setupAPI creates a temp database and a temp OSV index with fixed fixture
+// records.
 func setupAPI(t *testing.T) *testClient {
 	t.Helper()
 	base := t.TempDir()

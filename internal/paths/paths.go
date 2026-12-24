@@ -1,5 +1,5 @@
-// Package paths resolves the data locations shared with the Python backend:
-// repository root, SQLite database and the OSV data directory.
+// Package paths resolves the repository root, SQLite database and OSV data
+// directory.
 package paths
 
 import (

@@ -1,5 +1,4 @@
-// Package api serves the /api/v1 endpoints with the same JSON contract as the
-// Python FastAPI backend.
+// Package api serves the /api/v1 endpoints for the optional --webview mode.
 package api
 
 import (
