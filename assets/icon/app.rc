@@ -1,0 +1,26 @@
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404B0"
+    BEGIN
+      VALUE "CompanyName", "宁安泽"
+      VALUE "FileDescription", "SBOM 影响面分析工具"
+      VALUE "FileVersion", "1.0.0"
+      VALUE "InternalName", "sbom-impact"
+      VALUE "OriginalFilename", "sbom-impact.exe"
+      VALUE "ProductName", "sbom-impact"
+      VALUE "ProductVersion", "1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

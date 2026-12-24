@@ -91,6 +91,11 @@ func main() {
 			MinHeight: 600,
 			Content:   ui.View(app.View),
 		})
+		if png, err := appIconPNG(); err != nil {
+			log.Printf("window icon: %v", err)
+		} else if err := w.SetIcon(png); err != nil {
+			log.Printf("window icon: %v", err)
+		}
 		w.OnClose(func(e *mygo.CloseEvent) {
 			if e.Quitting || !trayActive {
 				return

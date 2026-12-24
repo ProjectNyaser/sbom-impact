@@ -20,6 +20,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 - `main.go` 窗口入口（`ui.View(app.View)` 原生 UI；`paths.OpenLog` 重定向日志、`config.Load` 读配置并驱动 automation 间隔、`setupTray` 托盘与关窗隐藏到托盘；`index` 子命令）
 - `tray.go` 系统托盘控制器（`setupTray(openWindow, quit)`，左键或菜单打开主窗口，菜单退出；创建失败记日志并退回关窗即退出）
+- `icon.go` 内嵌 `assets/icon/icon-256.png`（窗口/任务栏）与 `assets/icon/tray-32.png`（托盘）并校验尺寸；`assets/icon/generate_icon.py` 重画 PNG/ICO 并调 `windres` 重编 `rsrc_windows_amd64.syso`（exe 图标与版本信息 1.0.0，已入库）；重画图标需要 Pillow 与 windres，日常构建只需要 Go
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL、目录探测 `Detect`（先锁文件后清单，规则见 `detect.go`）
 - `internal/nativeui/` 原生 UI 四个页面（项目、影响面报告、快照历史、漏洞库）；页头显示常驻服务状态行（每 2 秒轮询 `Status()`）与主题切换按钮（默认暖纸、可切青夜，`theme.go`）；空库时项目页提示直接给「一键下载漏洞数据（约 320 MB）」并切到漏洞库页启动全量更新；自动重扫后经 `AutomationNotify` 回到 UI 线程刷新四个页面的数据；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，扫描异步并在切页/关窗时丢弃回调；添加项目支持「选择文件夹…」（`mygo.Dialog.Open` 在 goroutine 中调用，`c.Post` 回 UI 线程，弹窗期间禁用）与路径变化自动识别生态（`Detect`，可手动覆盖，同一路径不重复覆盖；选择/输入路径与识别规则见 README）；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
 - `internal/service/` 项目添加/扫描（原生 UI 直接调用）；`Fingerprint(project)` 计算锁文件 sha256 与 OSV 戳
@@ -44,7 +45,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 构建与运行：
 
-- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 为 `go build -trimpath -ldflags=-H=windowsgui -o sbom-impact.exe .`，其他平台为 `go build -trimpath -o sbom-impact .`；产物在仓库根，不入库；Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
+- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 为 `go build -trimpath -ldflags=-H=windowsgui -o sbom-impact.exe .`，其他平台为 `go build -trimpath -o sbom-impact .`；产物在仓库根，不入库；Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）；exe 图标与 `VERSIONINFO` 1.0.0 来自已入库的 `rsrc_windows_amd64.syso`
 - 运行：`sbom-impact.exe`（数据根 = exe 所在目录；开发时就是仓库根，所以 `data/` 落在仓库里）
 - 日志：`data/logs/app.log`（超 1 MiB 轮转）；配置：`data/config.json`（可选）与环境变量
 - 测试：`go test ./...`；静态检查 `go vet ./...`
