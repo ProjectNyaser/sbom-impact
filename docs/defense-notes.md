@@ -1,0 +1,63 @@
+# 答辩演示脚本与预问预答
+
+> 配套材料：`paper/paper.md`、`README.md`、`docs/design.md`。演示环境为本仓库（exe 在仓库根 `sbom-impact.exe`，`data/` 已备好 16 个生态的 OSV 数据与 3 个真实项目）。
+
+## 1. 演示流程（约 3–4 分钟）
+
+1. **打开程序**：双击 `sbom-impact.exe`，原生 UI 默认「暖纸」主题；页头标题下是常驻状态行「自动监视中：每 10 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」。
+   - 讲解：纯 Go + MyGO 原生绘制，不监听端口、没有 WebView/前端构建链；数据目录 = exe 所在目录（`SBOM_IMPACT_ROOT` 可覆盖）。
+2. **项目列表**：3 张真实卡片：Files2Picture（npm，143 组件 / 25 漏洞）、OptioBackend（pip，requirements.txt 未锁定版本 → 扫描失败并给出原因）、dshana（npm，638 组件 / 0 命中）。
+3. **影响面报告**：切「影响面报告」，汇总受影响项目 / 组件 / 漏洞数与严重级别分布；按「严重级别：高危」筛选，点第一条「详情」原位展开受影响项目、当前版本、修复版本（如 nanoid 3.3.15 → 3.3.16）。
+4. **快照历史**：选 Files2Picture，看 7 条成功记录（前四次 24 命中、后三次 25 命中）；说明每次扫描追加一条快照、旧快照保留；最新一条是升级到带指纹版本后常驻服务启动对账自动补扫的。
+5. **常驻自动化演示**（可选，现场做）：在项目列表页对一个临时测试项目的 lockfile 改一行，等一轮轮询（≤10 秒）观察卡片「最近扫描」更新、页头显示最近自动重扫；不改就跳过，不制造新快照。讲解指纹 = 锁文件内容 sha256 + 该生态 OSV 戳 `MAX(records.modified)|COUNT(*)`，两者不变就不扫、不写快照。
+6. **漏洞库页**：16 个生态一行（就绪 / 未准备、记录数、文件大小）；副标题写明「首次全量下载 16 个生态约 320 MB，之后默认增量更新」；单行「更新」或「一键更新」走 `osv.UpdateEcosystem`。可点开说明单文件 v3 schema：`meta + records + vulns`，不存原始 JSON。
+7. **主题切换**：点页头「切换主题」，暖纸 ↔ 青夜，按钮文字随主题变为「青夜 / 暖纸」，连圆角与边线一起变。
+8. **托盘常驻**：点窗口关闭按钮 → 窗口隐藏、进程仍在、常驻服务继续；托盘左键或右键菜单「打开主窗口」恢复；菜单「退出」才真正结束。
+9. **首次安装**（若用一个空目录演示）：把 exe 拷到空目录双击 → `data/` 自动落在 exe 旁边，项目页提示「本地 OSV 漏洞库尚未准备」+「一键下载漏洞数据（约 320 MB）」，点击切到漏洞库页自动开始全量更新。
+10. **命令行能力**：`sbom-impact.exe index list | Out-String`、`index update --ecosystem npm`（PowerShell 下接管道等待 GUI 子系统程序）。
+
+## 2. 预问预答
+
+**问：为什么用 Go + MyGO，不用 Electron / Python + Vue？**
+答：最早确实有一版 Python FastAPI + Vue 的实现，后来整条主线切到纯 Go：单个 exe、无 cgo、无运行时依赖、不监听端口；MyGO 原生 UI 直接绘制，没有 WebView 也没有前端构建链。交付时拷一个 exe 即可，扫描与阅读报告全程离线（只有漏洞库同步联网）。
+
+**问：这和 Dependabot 有什么区别？**
+答：Dependabot 是 GitHub 平台上的修复执行器：盯单个仓库默认分支的依赖图，漏洞触发 alert、自动开 PR 改 manifest/lockfile，兼容性靠仓库 CI 验证，强在托管的生态（Docker、Terraform、Nix 等）和最后一公里。sbom-impact 是本机跨项目的体检与报告工具：任意多个本地目录一个视图，按项目 / 组件 / 漏洞三级聚合影响面、给最小修复版本与优先级、留快照历史看新增或已修复；不绑定 GitHub 与账号、离线可用，覆盖 16 个 OSV 包管理生态（含 CRAN / Hackage / opam 等 Dependabot 清单里没有的）。弱在 不自动改代码 / 不开 PR、不做运行时可达性分析、解析深度更浅（Maven 只直接依赖、PyPI 只认精确固定版本）。一句话：Dependabot 解决「这个仓库怎么修」，sbom-impact 解决「我手上一堆项目先修哪个、修没修好」。
+
+**问：常驻服务是什么形态？是系统服务吗？**
+答：是**应用进程内的常驻服务**（`internal/automation`，单 goroutine）：启动对账一次，之后每 `poll_seconds`（默认 10 秒）比对指纹，变化才重扫；每 `auto_update_hours`（默认 6 小时）对已有本地数据库的生态做增量更新，更新后自动重扫；窗口关闭时若托盘可用则隐藏到托盘继续运行，托盘菜单可打开主窗口或退出；托盘不可用就关窗即退出。不做开机自启与系统服务、不做告警推送。配置在 `data/config.json`，环境变量可覆盖。
+
+**问：扫描那么快，为什么还要指纹去重？为什么手动按钮还在？**
+答：快正是自动化的前提，但快照是记录不是缓存：每次都写会让历史被重复项灌满、数字来源也说不清。所以自动扫描只在「锁文件内容 sha256」或「该生态 OSV 数据戳」变化时追加一条；手动「扫描」按钮保留为强制重扫（不比较指纹，始终追加）。
+
+**问：数据放在哪？**
+答：都在数据根的 `data/` 下：业务库 `data/sbom_impact.db`（项目、快照含指纹、漏洞命中），漏洞库 `data/osv/<生态id>.sqlite`（16 个文件约 162 MB），日志 `data/logs/app.log`（1 MiB 轮转），可选配置 `data/config.json`。数据根规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录，不嗅探开发标记；exe 拷到哪，数据就落在哪。
+
+**问：为什么漏洞原始数据不随包分发？**
+答：OSV 天天更新，打进包第二天就过时；而且 all.zip 约 320 MB。快照与索引都是可重建的派生数据，分发只发一个 30 MB 级的 exe。首次空库时页面直接给「一键下载漏洞数据（约 320 MB）」；离线场合把 `data/osv/` 拷过去即可。
+
+**问：OSV 数据怎么更新？为什么一个生态一个文件？**
+答：每个生态一个 `format_version=3` 的 SQLite 单文件：`meta(key,value)`、`records(id, modified)`（同步台账，与 `modified_id.csv` 同构）、`vulns(pkg, osv_id, entry)`（按包聚合的紧凑漏洞行，不存原始 JSON、不压缩）。首次 / `--force` 下载 `all.zip` 在单事务写入并 `VACUUM` 原子替换；之后把 CSV 读入临时表 `incoming` 做集合差：轻量增量流式读到水位线 `MAX(records.modified)` 停，满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除）；withdrawn 记录只写 `records` 不进 `vulns`、不参与匹配。单个文件对用户只有「就绪 / 未准备」两态。
+
+**问：16 个生态解析准确吗？边界在哪？**
+答：规则集中在 `internal/ecosystem` 注册表，每个生态一个组件（ID / OSVName / Lockfiles / Normalize / Compare / Parse / Purl）。npm 读 `package-lock.json` 与 `pnpm-lock.yaml`，PyPI 只接受精确固定版本（`==`），Maven 只解析 pom.xml 直接依赖（parent / dependencyManagement 尽力解析，不展开传递依赖与 BOM import），Go 读 `go.mod` require（不执行 replace），crates.io 读 `Cargo.lock`，其他同理（见 README 表）。解析失败不崩：写一条 `status=failed` 的快照并保留可读原因，例如 OptioBackend 的「requirements.txt 中没有 name==version 精确固定的依赖」。各生态版本比较器不同：semver、PEP 440、Maven ComparableVersion、RubyGems、NuGet、CRAN… 都有测试覆盖。
+
+**问：跨平台呢？**
+答：纯 Go + MyGO，交叉编译 Linux / darwin 已通过（`GOOS=linux go generate ./...`），`-H=windowsgui` 只在 Windows 生效，所以按 GOOS 拆了两条 `//go:generate` 指令；运行时只在 Windows 实机上验证过，论文里如实写明，Ubuntu 上可能还需要系统图形库，没打包票。
+
+**问：桌面应用为什么搞这么复杂的卸载/迁移？**
+答：旧库有两个兼容点自动迁移：早期 `projects.ecosystem` 的 CHECK 约束（只能 npm/pypi）在 `store.Open` 时重建表去掉 CHECK；新增的 `snapshots.source_hash` / `osv_stamp` 两列用 `PRAGMA table_info` 检查后 `ALTER TABLE ADD COLUMN` 补齐，旧行保留。旧快照没有指纹，升级后首次启动常驻服务会各补扫一次，之后稳定。
+
+**问：这个项目里你觉得最难的地方？**
+答：三个。一是 OSV 数据规模：早期把原始 JSON 存进 SQLite 导致 npm 单文件 553 MB，改成只留同步台账与紧凑漏洞行后降到 69.5 MB，增量从 26.8 秒降到 0.6 秒（无变动时）；二是增量更新的一致性：`modified_id.csv` 与 `records` 集合同构，用临时表 `incoming` 做集合差，轻量、完整 diff、删除清理共用一套逻辑；三是自动化去重：用锁文件 sha256 与 OSV 数据戳双指纹决定是否重扫，避免重复快照。
+
+**问：不做清单有哪些？**
+答：账号体系与权限、自动提交修复 PR、运行时可达性分析、私有仓库/私有源扫描、模型调用与 AI 自动修复、告警推送；常驻服务不做开机自启与系统服务；Maven 传递依赖、PyPI 范围解析不做。
+
+## 3. 口令卡
+
+- 「exe 在哪，数据就在哪」——`SBOM_IMPACT_ROOT` > exe 目录 > cwd。
+- 「变才扫，不变不扫」——锁文件 sha256 + OSV 戳 `MAX(modified)|COUNT(*)` 双指纹。
+- 「一个生态一个文件」——`data/osv/<id>.sqlite`，`meta + records + vulns`，不存 raw。
+- 「自动为主、手动兜底」——常驻服务自动重扫 + 手动「扫描」强制追加快照。
+- 「Dependabot 管修，我们管排」——定位差异一句话。

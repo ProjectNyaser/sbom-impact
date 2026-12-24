@@ -12,8 +12,8 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 生态：`internal/ecosystem/` 组件注册表（`Register / Get / All`，All 按 id 排序）；`Ecosystem` 接口含 `ID / Name / OSVName / MatchOSV / IndexFile / Lockfiles / Normalize / Compare / Parse / Purl`；批量新增生态必须通过注册表，不写死字符串
 - 数据库：SQLite（`modernc.org/sqlite`，纯 Go），`data/sbom_impact.db`（不入库）；旧版 `projects.ecosystem` CHECK 与旧 `snapshots` 缺的指纹列在 `store.Open` 中自动迁移（校验在 service 用注册表）
 - 漏洞数据：每个生态一个本地 OSV SQLite 文件 `data/osv/<id>.sqlite`（`meta + records + vulns`，`format_version=3`，不存原始 JSON）；无独立快照目录、索引目录或 raw 表
-- 形态：单进程桌面程序，无 HTTP 接口、无前端构建链；窗口开启期间同一进程内运行 `internal/automation` 常驻服务（启动对账 + 每 10 秒指纹轮询 + 每 6 小时对已就绪生态自动增量更新），关窗随进程退出；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库（历史提交可查）
-- 需求与设计文档：`docs/requirements.md`、`docs/design.md`
+- 形态：单进程桌面程序，无 HTTP 接口、无前端构建链；同一进程内运行 `internal/automation` 常驻服务（启动对账 + 每 `poll_seconds` 指纹轮询 + 每 `auto_update_hours` 对已就绪生态自动增量更新），托盘可用时关窗隐藏到托盘继续运行、菜单退出，托盘不可用则关窗即退出；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库（历史提交可查）
+- 需求与设计文档：`docs/requirements.md`、`docs/design.md`；答辩演示脚本与预问预答：`docs/defense-notes.md`
 - 论文：`paper/paper.md`（纯 Markdown）
 
 分层（仓库根）：

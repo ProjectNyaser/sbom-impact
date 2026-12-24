@@ -77,7 +77,7 @@ func (a *App) View() {
 					}).Label("切换主题").OnClick(func() { a.darkTheme.Set(!a.darkTheme.Get()) })
 				})
 			})
-			ui.Watch(func() int { return 0 }, func(_, _ int) {
+			ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) {
 				a.startAutomationPoll(c)
 			})
 			ui.Row().Style(tabsStyle).Children(func() {
@@ -100,7 +100,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.OnCleanup(a.cancelScans)
 		// Reload on entering the page so scans that finished after a tab switch
 		// show their result.
-		ui.Watch(func() int { return 0 }, func(_, _ int) { a.reloadProjects() })
+		ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) { a.reloadProjects() })
 		ui.Watch(func() string { return a.formPath.Get() }, func(next, _ string) { a.detectPath(next) })
 
 		ui.Column().Style(s.Gap(2)).Children(func() {

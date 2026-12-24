@@ -64,7 +64,8 @@ sbom-impact/
 ├── generate_other.go    # //go:generate：其他平台输出 sbom-impact
 ├── docs/
 │   ├── requirements.md  # 需求分析
-│   └── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
+│   ├── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
+│   └── defense-notes.md # 答辩演示脚本与预问预答
 ├── paper/
 ├── internal/
 │   ├── ecosystem/       # 生态组件接口、注册表、16 个生态解析器、规范化、版本比较、PURL、目录探测
