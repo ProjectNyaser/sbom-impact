@@ -1,5 +1,15 @@
-// Package paths resolves the repository root, SQLite database and OSV data
-// directory.
+// Package paths resolves the runtime data locations: the application root,
+// SQLite database, OSV data directory and log files.
+//
+// Resolution order for Root:
+//  1. SBOM_IMPACT_ROOT (absolute, or a relative path resolved against the
+//     working directory).
+//  2. Walking up (at most 8 levels) from the executable's directory looking for
+//     a development repository root, i.e. a directory containing both AGENTS.md
+//     and go.mod. The nearest match wins.
+//  3. The executable's own directory (installed/portable mode: data/ lands next
+//     to the binary regardless of the shortcut's working directory).
+//  4. The current working directory when os.Executable fails.
 package paths
 
 import (
@@ -8,9 +18,7 @@ import (
 	"strings"
 )
 
-// Root returns the repository root. SBOM_IMPACT_ROOT overrides discovery; otherwise
-// the directory is found by walking up from the executable, then from the working
-// directory, looking for AGENTS.md.
+// Root returns the application root used to resolve data paths.
 func Root() string {
 	if raw := strings.TrimSpace(os.Getenv("SBOM_IMPACT_ROOT")); raw != "" {
 		if filepath.IsAbs(raw) {
@@ -22,23 +30,31 @@ func Root() string {
 		return filepath.Clean(raw)
 	}
 	if exe, err := os.Executable(); err == nil {
-		if root := findRoot(filepath.Dir(exe)); root != "" {
-			return root
-		}
+		return resolveRoot(filepath.Dir(exe))
 	}
 	if cwd, err := os.Getwd(); err == nil {
-		if root := findRoot(cwd); root != "" {
-			return root
-		}
-		return cwd
+		return filepath.Clean(cwd)
 	}
 	return "."
 }
 
-func findRoot(start string) string {
+// resolveRoot returns the development repository root found at or above start,
+// or start itself (installed/portable mode) when no dev root is found.
+func resolveRoot(start string) string {
+	dir := filepath.Clean(start)
+	if root := findDevRoot(dir); root != "" {
+		return root
+	}
+	return dir
+}
+
+// findDevRoot walks up from start (inclusive) at most 8 levels and returns the
+// nearest directory containing both AGENTS.md and go.mod, or "" when none is
+// found.
+func findDevRoot(start string) string {
 	dir := filepath.Clean(start)
 	for i := 0; i < 8; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "AGENTS.md")); err == nil {
+		if hasFile(filepath.Join(dir, "AGENTS.md")) && hasFile(filepath.Join(dir, "go.mod")) {
 			return dir
 		}
 		parent := filepath.Dir(dir)
@@ -48,6 +64,11 @@ func findRoot(start string) string {
 		dir = parent
 	}
 	return ""
+}
+
+func hasFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func resolveFromRoot(raw string) string {
