@@ -84,7 +84,8 @@ flowchart TD
 - **生态组件**：`internal/ecosystem/` 注册表，内置 16 个 OSV 包管理生态的解析、归一化、版本比较与 PURL
 - **数据库**：SQLite（`modernc.org/sqlite`，纯 Go 驱动）
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新（手动 `index update` / 漏洞库页，或常驻服务每 6 小时对已就绪生态的自动增量更新），每个生态一个 SQLite 文件（`data/osv/<id>.sqlite`），只保存同步状态 `records` 与紧凑漏洞行 `vulns`，不保留原始 JSON、不做额外压缩
-- **常驻自动化**：窗口开启期间同一进程内运行 `internal/automation`，启动对账后每 10 秒比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；手动「扫描」按钮仍可随时强制追加一条快照
+- **常驻自动化**：进程运行期间同一进程内运行 `internal/automation`，启动对账后每 `poll_seconds`（默认 10 秒）比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；每 `auto_update_hours`（默认 6 小时）对已就绪生态自动增量更新；手动「扫描」按钮仍可随时强制追加一条快照
+- **主题与托盘**：原生 UI 默认「暖纸」主题，页头可切「青夜」；窗口关闭时若系统托盘可用则隐藏到托盘继续运行常驻服务，托盘菜单可打开主窗口或退出；日志写 `data/logs/app.log`（1 MiB 轮转），配置读 `data/config.json`（可被环境变量覆盖）
 
 ```mermaid
 flowchart TB
@@ -105,9 +106,9 @@ flowchart TB
 
 ## 4.2 功能模块划分
 
-- **界面模块**：MyGO 原生 UI 四个页面（`internal/nativeui/`）：项目列表、影响面报告、快照历史、漏洞库；项目、漏洞、快照三类列表用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调。添加项目表单的「本地路径」旁提供「选择文件夹…」，通过 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，经 `c.Post` 回到 UI 线程，弹窗期间禁用按钮，取消不修改表单；选择文件夹与手输路径变化都会调用 `ecosystem.Detect` 自动识别生态，成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」，仍保留手动下拉覆盖。漏洞库页每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」，页头提供「一键更新」「刷新状态」；任务在 goroutine 中执行、显示进度、禁用重入、完成后刷新；无可用漏洞库时项目页显示提示与跳转按钮。
+- **界面模块**：MyGO 原生 UI 四个页面（`internal/nativeui/`）：项目列表、影响面报告、快照历史、漏洞库；项目、漏洞、快照三类列表用 `ui.List` 虚拟化，文本筛选 300ms 防抖，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调。添加项目表单的「本地路径」旁提供「选择文件夹…」，通过 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，经 `c.Post` 回到 UI 线程，弹窗期间禁用按钮，取消不修改表单；选择文件夹与手输路径变化都会调用 `ecosystem.Detect` 自动识别生态，成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」，仍保留手动下拉覆盖。漏洞库页每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」，页头提供「一键更新」「刷新状态」；任务在 goroutine 中执行、显示进度、禁用重入、完成后刷新；无可用漏洞库时项目页显示「一键下载漏洞数据（约 320 MB）」，点击切到漏洞库页并启动全量更新；页头有常驻状态行与主题切换按钮（默认暖纸、可切青夜）。
 - **服务层**：`internal/service/` 负责项目添加（从注册表校验生态、解析路径并去重）与扫描，界面直接调用；`Fingerprint` 计算项目指纹（锁文件内容 sha256 与该生态 OSV 数据戳）。
-- **常驻自动化**：`internal/automation/` 以单个 goroutine 在窗口开启期间运行：启动先对账一次，之后每 10 秒比对 `service.Fingerprint` 与最新快照的 `source_hash` / `osv_stamp`，相同就跳过、不同才重扫；每 6 小时对已有本地数据库的生态做一次增量更新（不自动首次下载未准备的生态），更新后自动重扫受影响项目；`SBOM_IMPACT_AUTO_UPDATE=off` 可关闭定时更新；手动更新与自动更新共用同一把互斥锁；`Status()` 提供上次检查时间、正在扫描或更新的项目、最近自动重扫与最近错误，供页头状态行每 2 秒刷新；关窗即随进程退出。
+- **常驻自动化**：`internal/automation/` 以单个 goroutine 在进程运行期间运行：启动先对账一次，之后每 `poll_seconds`（默认 10 秒）比对 `service.Fingerprint` 与最新快照的 `source_hash` / `osv_stamp`，相同就跳过、不同才重扫；每 `auto_update_hours`（默认 6 小时）对已有本地数据库的生态做一次增量更新（不自动首次下载未准备的生态），更新后自动重扫受影响项目；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 可关闭定时更新；手动更新与自动更新共用同一把互斥锁；`Status()` 提供上次检查时间、正在扫描或更新的项目、最近自动重扫与最近错误，供页头状态行每 2 秒刷新。窗口关闭时托盘可用则隐藏到托盘继续运行，托盘菜单打开主窗口或退出；托盘不可用则随窗口退出。
 - **逻辑层**：`internal/ecosystem/` 注册表与 16 个生态组件（解析、规范化、版本比较、PURL），以及目录探测 `Detect(root)`：先锁文件层（npm package-lock/pnpm/yarn、pypi uv.lock、crates.io Cargo.lock、rubygems Gemfile.lock、packagist composer.lock、nuget packages.lock.json、hex mix.lock、pub pubspec.lock、swifturl Package.resolved、cran renv.lock、hackage cabal.project.freeze、opam opam.locked、julia Manifest.toml）再清单文件层（npm package.json、pypi requirements.txt/requirements-*.txt/pyproject.toml/Pipfile、maven pom.xml、go go.mod、crates.io Cargo.toml、rubygems Gemfile、packagist composer.json、nuget packages.config/*.csproj、hex mix.exs、pub pubspec.yaml、github-actions workflow yml/yaml、hackage *.cabal、opam *.opam、julia Project.toml），各层固定顺序命中即停，返回注册表 id 与相对命中文件名；`internal/sbom/` 调用注册表生态组件生成 SBOM；`internal/osv/` 负责漏洞匹配、严重级别、单文件存储、下载与集合同构同步；`internal/report/` 负责影响面聚合。
 - **数据层与漏洞库 CLI**：`internal/store/` 通过 `modernc.org/sqlite` 读写项目、快照、漏洞命中三张表，并在打开旧库时自动迁移 npm/pypi CHECK 约束；`internal/osvindex/` 实现 `index update / list`，由 `sbom-impact.exe` 的 `index` 子命令调用。
 
@@ -173,6 +174,9 @@ flowchart TB
 | `service.Fingerprint(project)` | `internal/service` | 项目指纹：锁文件内容 sha256 + 该生态 OSV 戳 | `store.Project` | `sourceHash, osvStamp` |
 | `ecosystem.Detect(root)` | `internal/ecosystem` | 目录自动识别生态 | 项目目录 | `id, evidence, ok` |
 | `automation.New(st, opts)` / `Start(ctx)` / `Status()` | `internal/automation` | 启动/停止进程内常驻服务并读取运行状态（上次检查、正在扫描或更新、最近自动重扫、最近错误） | `Options{Interval, UpdateInterval, Scan, Update, Notify, Now, Logf}` / `context.Context` | `*Service` / `Status` |
+| `config.Load(root)` | `internal/config` | 读默认值、`data/config.json` 与环境变量覆盖 | 数据根目录 | `Config`（`PollInterval()` / `UpdateInterval()`）、`error` |
+| `paths.OpenLog()` | `internal/paths` | 打开 `data/logs/app.log`，超 1 MiB 先轮转为 `app.log.1` | 无 | `io.WriteCloser`、`error` |
+| `setupTray(openWindow, quit)` | `main`（`tray.go`） | 创建系统托盘（左键/菜单打开主窗口，菜单退出）；需在应用 ready 后调用 | 回调函数 | `*trayHandle`、`error` |
 
 返回约定：错误通过 Go `error` 返回，由界面转成可读文案（如重复路径、未知生态、目录不存在）；扫描失败（路径不存在、lockfile 解析失败）不中断界面，写入一条 `status=failed` 的快照并返回 `Error` 文案；该生态本地 OSV 数据文件缺失或不可读时扫描仍成功，`VulnCount=0`，`Warning` 提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`；时间统一为 ISO 8601 UTC 字符串；严重级别缺失写 `unknown`；影响面报告的 `Summary` 只统计当前筛选结果（`Projects` 为有命中的项目数，`Components` 为有命中的去重组件数，`Vulnerabilities` 为按 OSV ID 去重的漏洞数）。
 
@@ -184,7 +188,7 @@ flowchart TB
 
 ### （1）系统主界面 / 项目列表
 
-系统启动 MyGO 原生 UI。窗口顶部有四个页签：「项目」「影响面报告」「快照历史」「漏洞库」；标题下方是常驻服务状态行，显示「自动监视中：每 10 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫或更新时也会在这里提示。项目列表页上方是添加表单：「本地路径」旁可点「选择文件夹…」或直接输入/粘贴路径，路径变化后自动识别生态并显示提示（如「已识别：npm（package-lock.json）」），也可从注册表读取的 16 个生态中手动覆盖（npm / pip / Maven / Go / crates.io / ...），项目名称可留空（默认取目录名）；下方卡片展示每个项目的名称、生态、路径（等宽字体底框，长路径中间省略）、最近扫描状态、组件数与漏洞命中数，并提供「扫描」「查看快照」「删除（二次确认）」操作。没有任何可用漏洞库数据时，页面会显示「本地 OSV 漏洞库尚未准备」提示和「前往漏洞库」按钮。图中是三条真实数据：Files2Picture（npm）解析出 143 个组件、命中 25 个漏洞，状态为成功；OptioBackend（pip）因 requirements.txt 未锁定精确版本而失败，卡片直接给出具体原因；dshana（npm）解析出 638 个组件、0 个漏洞命中。
+系统启动 MyGO 原生 UI。窗口顶部有四个页签：「项目」「影响面报告」「快照历史」「漏洞库」；标题下方是常驻服务状态行，显示「自动监视中：每 10 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫或更新时也会在这里提示；页头右侧是「切换主题」按钮（默认暖纸，按钮文字为「青夜」）。项目列表页上方是添加表单：「本地路径」旁可点「选择文件夹…」或直接输入/粘贴路径，路径变化后自动识别生态并显示提示（如「已识别：npm（package-lock.json）」），也可从注册表读取的 16 个生态中手动覆盖（npm / pip / Maven / Go / crates.io / ...），项目名称可留空（默认取目录名）；下方卡片展示每个项目的名称、生态、路径（等宽字体底框，长路径中间省略）、最近扫描状态、组件数与漏洞命中数，并提供「扫描」「查看快照」「删除（二次确认）」操作。没有任何可用漏洞库数据时，页面会显示「本地 OSV 漏洞库尚未准备」提示和「一键下载漏洞数据（约 320 MB）」按钮（点击切到漏洞库页并开始全量更新）。图中是三条真实数据：Files2Picture（npm）解析出 143 个组件、命中 25 个漏洞，状态为成功；OptioBackend（pip）因 requirements.txt 未锁定精确版本而失败，卡片直接给出具体原因；dshana（npm）解析出 638 个组件、0 个漏洞命中。
 
 ![系统主界面](./assets/01-home.png)
 
@@ -208,9 +212,15 @@ flowchart TB
 
 ### （5）漏洞库
 
-第四个页签「漏洞库」每个生态一行，列出生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」按钮；页头提供「一键更新」与「刷新状态」。每个生态只有一个本地 SQLite 文件（`data/osv/<id>.sqlite`），不再向用户暴露快照与索引两层。任务在后台 goroutine 执行，界面显示进度文本，按钮禁用防重入，完成后自动刷新状态，失败时直接显示错误信息。图中数据目录的 16 个生态均已就绪（npm 234,844 条记录 / 69.6 MB、PyPI 27,441 条 / 34.2 MB、Packagist 7,659 条 / 17.0 MB、Maven 7,427 条 / 16.1 MB、NuGet 2,089 条 / 13.2 MB，其余生态更小，16 个文件合计约 162.3 MB）；官方 npm 单生态 all.zip 约 226 MB，其余生态小得多，因此默认全量管理，不提供勾选启用开关。
+第四个页签「漏洞库」每个生态一行，列出生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」按钮；页头提供「一键更新」与「刷新状态」，副标题说明「首次全量下载 16 个生态约 320 MB，之后默认增量更新，不提供勾选启用」。每个生态只有一个本地 SQLite 文件（`data/osv/<id>.sqlite`），不再向用户暴露快照与索引两层。任务在后台 goroutine 执行，界面显示进度文本，按钮禁用防重入，完成后自动刷新状态，失败时直接显示错误信息。图中数据目录的 16 个生态均已就绪（npm 234,844 条记录 / 69.6 MB、PyPI 27,441 条 / 34.2 MB、Packagist 7,659 条 / 17.0 MB、Maven 7,427 条 / 16.1 MB、NuGet 2,089 条 / 13.2 MB，其余生态更小，16 个文件合计约 162.3 MB）；官方 npm 单生态 all.zip 约 226 MB，其余生态小得多，因此默认全量管理，不提供勾选启用开关。
 
 ![漏洞库页](./assets/05-library.png)
+
+### （6）主题切换
+
+页头右侧的「切换主题」按钮在「暖纸」与「青夜」两套主题间切换：暖纸是宣纸底、墨色字、印章青蓝强调与 3px 圆角（前五张图均为默认暖纸）；青夜是深灰蓝底、浅色字、强调蓝与 6px 圆角。颜色、圆角与边线随主题一起变化，按钮文字也变为「暖纸」，再点切回；主题只改原生 UI 的 token，不影响业务数据与常驻状态行。下图为切到青夜后的主界面。
+
+![青夜主题](./assets/06-midnight.png)
 
 ## 5.2 核心功能代码说明
 
@@ -254,7 +264,7 @@ flowchart TB
 
 漏洞数据的下载与同步在 `internal/osv/fetch.go`、`index.go`、`update.go`：每个生态只有一个 `format_version=3` 的 SQLite 文件，包含 `meta(key,value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`，不保存原始 JSON。首次或 `--force` 时，`UpdateEcosystem` 先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个校验并解析，在同一个事务里写入所有 `records`、non-withdrawn 的 `vulns` 行与 `meta`，随后 `VACUUM` 并原子替换；withdrawn 记录仍写 `records` 但不生成 `vulns`。之后每次把 CSV 行插入临时表 `incoming(id, modified)`：轻量增量流式读取，遇到时间严格小于 `SELECT MAX(modified) FROM records` 就停止并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两条路径之后共用同一段差异逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉取单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除远端已无的 `records` 及对应 `vulns` 行。`internal/ecosystem` 的注册表让这些流程按 id 遍历生态，不写死 npm / PyPI。
 
-**常驻自动化服务**：`internal/automation/service.go` 用单个 goroutine 跑完整个生命周期（`Start(ctx)` 立即对账后按 10 秒 ticker 循环，ctx 取消即退出）。每轮 `tick` 先看是否到了自动更新周期（距上次更新轮次 ≥ 6 小时）：遍历 `ecosystem.IDs()`，只对 `osv.DataAvailable(id)` 的生态调用 `UpdateEcosystem`，错误记入 `Status.LastError` 与日志但不中断；随后 `reconcile` 遍历 `st.ListProjects()`，对每个项目取 `service.Fingerprint` 与 `st.LatestSnapshotFingerprints` 比较，不同才调用 `ScanProject`，扫描结束后通过 `Notify` 钩子让原生 UI 用 `c.Post` 回到主线程刷新四个页面的数据。页头状态行由 UI 侧每 2 秒读一次 `Status()` 刷新，显示上次检查时间、正在重扫的项目或正在更新的漏洞库、最近一次自动重扫与最近错误。手动「扫描」不经过指纹比较，始终追加一条快照；手动与自动的漏洞库更新都经过 `App.UpdateIndex` 的互斥锁，不会同时写同一个 SQLite 文件。实测：升级后首次启动，三条旧快照（无指纹）被各补扫一次，之后 10 秒一轮的轮询不再产生新快照。
+**常驻自动化服务**：`internal/automation/service.go` 用单个 goroutine 跑完整个生命周期（`Start(ctx)` 立即对账后按 `poll_seconds`（默认 10 秒）ticker 循环，ctx 取消即退出）。每轮 `tick` 先看是否到了自动更新周期（距上次更新轮次 ≥ `auto_update_hours`，默认 6 小时）：遍历 `ecosystem.IDs()`，只对 `osv.DataAvailable(id)` 的生态调用 `UpdateEcosystem`，错误记入 `Status.LastError` 与日志但不中断；随后 `reconcile` 遍历 `st.ListProjects()`，对每个项目取 `service.Fingerprint` 与 `st.LatestSnapshotFingerprints` 比较，不同才调用 `ScanProject`，扫描结束后通过 `Notify` 钩子让原生 UI 用 `c.Post` 回到主线程刷新四个页面的数据。页头状态行由 UI 侧每 2 秒读一次 `Status()` 刷新，显示上次检查时间、正在重扫的项目或正在更新的漏洞库、最近一次自动重扫与最近错误。手动「扫描」不经过指纹比较，始终追加一条快照；手动与自动的漏洞库更新都经过 `App.UpdateIndex` 的互斥锁，不会同时写同一个 SQLite 文件。进程接线在 `main.go`：启动时先 `paths.OpenLog` 把日志写到 `data/logs/app.log`（1 MiB 轮转），再用 `config.Load` 读 `data/config.json` 与环境变量覆盖（`poll_seconds` / `auto_update` / `auto_update_hours`），按配置启动服务；`WhenReady` 里先 `setupTray` 再建窗口，窗口 `OnClose` 在托盘可用时 `PreventDefault` 并 `Hide`，托盘菜单「打开主窗口」调 `Show`，「退出」调 `mygo.App.Quit()`（此时 `CloseEvent.Quitting` 为真，放行关闭）。实测：升级后首次启动，三条旧快照（无指纹）被各补扫一次，之后一轮轮询不再产生新快照；用 `WM_CLOSE` 关窗后进程仍在、窗口隐藏（句柄归零）。
 
 ---
 
@@ -262,11 +272,11 @@ flowchart TB
 
 ## 6.1 运行环境要求
 
-- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，按当前 GOOS 执行 `generate_windows.go`（`-H=windowsgui`，输出 `dist/sbom-impact.exe`）或 `generate_other.go`（输出 `dist/sbom-impact`）里的 `//go:generate` 指令，不依赖平台专用脚本或 Node；交叉编译可用 `GOOS=linux go generate ./...`（已验 linux / darwin 编译通过，运行时仍只在 Windows 上实机验证）
-- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，执行 `generate_windows.go` / `generate_other.go` 里的 `//go:generate go build ...`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
-- **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
-- **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新（手动 `index update` / 漏洞库页，或常驻服务每 6 小时对已就绪生态的自动增量更新，`SBOM_IMPACT_AUTO_UPDATE=off` 可关闭定时更新），每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
-- **图形环境**：界面由 MyGO 原生绘制，不依赖浏览器、WebView 或系统 WebView2 Runtime
+- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，按当前 GOOS 执行 `generate_windows.go`（`-H=windowsgui`，输出 `sbom-impact.exe`）或 `generate_other.go`（输出 `sbom-impact`）里的 `//go:generate` 指令，不依赖平台专用脚本或 Node；交叉编译可用 `GOOS=linux go generate ./...`（已验 linux / darwin 编译通过，运行时仍只在 Windows 上实机验证）
+- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；拷到任意可写目录即可，`data/` 自动落在 exe 旁边；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，执行 `generate_windows.go` / `generate_other.go` 里的 `//go:generate go build ...`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
+- **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录（不嗅探开发标记，开发时 exe 建在仓库根），业务库 `data/sbom_impact.db`、日志 `data/logs/app.log`（1 MiB 轮转）与可选配置 `data/config.json` 都在数据根下，不纳入版本管理
+- **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新（手动 `index update` / 漏洞库页，或常驻服务每 `auto_update_hours`（默认 6 小时）对已就绪生态的自动增量更新，`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 可关闭定时更新），每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
+- **图形环境**：界面由 MyGO 原生绘制，不依赖浏览器、WebView 或系统 WebView2 Runtime；系统托盘可用时关窗隐藏到托盘继续运行常驻服务，托盘左键或菜单打开主窗口、菜单退出；托盘不可用时关窗即退出
 
 ## 6.2 安装与启动步骤
 
@@ -277,42 +287,43 @@ flowchart TB
 git clone https://github.com/ProjectNyaser/sbom-impact.git
 cd sbom-impact
 
-# 2. 可选：从源码构建（go generate 按 GOOS 执行 //go:generate：Windows 输出 dist/sbom-impact.exe，其他平台输出 dist/sbom-impact）
+# 2. 可选：从源码构建（go generate 按 GOOS 执行 //go:generate：Windows 输出 sbom-impact.exe，其他平台输出 sbom-impact）
 #    只需要 Go 1.27+；直接使用预构建 exe 可跳过此步
 go generate ./...
 
 # 3. 准备本地 OSV 数据（默认目录 data/osv，每生态一个 SQLite 文件）
 #    首次更新下载该生态 all.zip 并写入单文件（全部 16 个生态体积取决于网络）
 #    注意：PowerShell 下命令末尾接 | Out-String，才会等窗口版 exe 结束并捕获输出
-dist\sbom-impact.exe index update --ecosystem all | Out-String
+sbom-impact.exe index update --ecosystem all | Out-String
 
 #    或只准备某个生态
-dist\sbom-impact.exe index update --ecosystem maven,go,crates.io
+sbom-impact.exe index update --ecosystem maven,go,crates.io
 
 #    之后日常更新默认轻量增量（流式读 modified_id.csv 到 MAX(records.modified) 停）；
 #    距上次全量对比满 7 天自动走完整 CSV diff；--force / --full 强制全量重建
-dist\sbom-impact.exe index update --ecosystem all
+sbom-impact.exe index update --ecosystem all
 
 #    查看各生态状态、记录数、条目数与文件大小
-dist\sbom-impact.exe index list
+sbom-impact.exe index list
 
 # 4. 运行（原生 UI，不监听端口）
-dist\sbom-impact.exe
+sbom-impact.exe
 ```
 
 补充说明：
 
 - 单一可执行文件：`sbom-impact.exe` 按 Windows GUI 子系统构建，窗口模式无控制台；`index` 子命令照常写继承的 stdout 并返回退出码，PowerShell 下在命令末尾接 `| Out-String`（或 `| Out-Host`）即可等待并捕获输出。
-- 常驻自动化随窗口启动：每 10 秒检查锁文件与 OSV 戳（变化才重扫），每 6 小时对已就绪生态自动增量更新；`SBOM_IMPACT_AUTO_UPDATE=off` 关闭定时更新；关窗即停。
+- 常驻自动化随程序启动：按 `data/config.json` / 环境变量（默认每 10 秒轮询、每 6 小时自动增量更新，`auto_update` 可关）；关窗隐藏到托盘继续运行，托盘菜单「退出」才结束；托盘不可用时关窗即退出；日志写 `data/logs/app.log`。
+- 配置：可选 `data/config.json`，例如 `{"poll_seconds": 10, "auto_update": true, "auto_update_hours": 6}`；环境变量 `SBOM_IMPACT_AUTO_UPDATE`、`SBOM_IMPACT_POLL_SECONDS`、`SBOM_IMPACT_AUTO_UPDATE_HOURS` 可覆盖。
 - 桌面端测试：`go test ./...`；静态检查：`go vet ./...`。
 - 图形界面也提供同一套能力：第四个页签「漏洞库」列出 16 个生态的状态（就绪 / 未准备）、记录数、文件大小与「更新」，可单生态或使用「一键更新」，任务在后台 goroutine 运行并显示进度，完成后自动刷新。
-- 数据库路径可用环境变量 `DATABASE_URL=sqlite:///...` 覆盖；OSV 数据目录可用 `OSV_DATA_DIR` 或 `--data-dir` 指定；`SBOM_IMPACT_ROOT` 可显式指定仓库根目录。
+- 数据库路径可用环境变量 `DATABASE_URL=sqlite:///...` 覆盖；OSV 数据目录可用 `OSV_DATA_DIR` 或 `--data-dir` 指定；数据根可用 `SBOM_IMPACT_ROOT` 显式指定（默认 exe 所在目录）。
 - 如果某个生态的 OSV 数据文件缺失或不可读，扫描仍会生成组件快照，但返回 `warning` 提示该生态漏洞库未准备，界面以提示条展示并提供前往漏洞库的入口。
 
 ## 6.3 访问方式与演示账号
 
-- **访问方式**：无需浏览器与端口地址，双击 `dist\sbom-impact.exe` 打开 MyGO 窗口即用；窗口开启期间常驻服务自动对账并在锁文件或漏洞库变化时重扫，页头状态行显示上次检查时间。
-- **演示账号**：MVP 无需登录，打开窗口即用；首次使用先到「漏洞库」页一键更新（或使用 `index update`），再到项目列表页点「选择文件夹…」或输入本地项目路径（自动识别生态，可手动覆盖），添加后常驻服务会自动扫描，也可点「扫描」立即生成快照并查看影响面报告与快照历史。
+- **访问方式**：无需浏览器与端口地址，双击 `sbom-impact.exe` 打开 MyGO 窗口即用；数据落在 exe 旁边的 `data/`；程序运行期间常驻服务自动对账并在锁文件或漏洞库变化时重扫，页头状态行显示上次检查时间；关窗隐藏到系统托盘继续运行，托盘菜单「打开主窗口」恢复窗口、「退出」才结束进程。
+- **演示账号**：MVP 无需登录，打开窗口即用；首次使用（空库）时项目页会直接给出「一键下载漏洞数据（约 320 MB）」按钮，点击后自动切到漏洞库页并开始全量更新；之后到项目列表页点「选择文件夹…」或输入本地项目路径（自动识别生态，可手动覆盖），添加后常驻服务会自动扫描，也可点「扫描」立即生成快照并查看影响面报告与快照历史。
 
 ---
 
@@ -324,17 +335,17 @@ dist\sbom-impact.exe
 
 - **F1 项目接入与 SBOM 生成**：支持添加本地项目目录（解析为绝对路径并按路径去重），可通过「选择文件夹…」或手输路径选择目录，原生 UI 在路径变化时调用 `ecosystem.Detect` 自动识别生态：先查锁文件层再查清单文件层，每层按固定顺序命中即停，成功切换生态下拉并显示「已识别：<id>（<evidence>）」，无法识别时提示手动选择且保留当前生态；手动修改下拉后同一路径不再覆盖，路径再次变化才重新识别。新增 `internal/ecosystem` 注册表与 16 个内置生态组件：npm、PyPI、Maven、Go、crates.io、RubyGems、Packagist、NuGet、Hex、Pub、SwiftURL、GitHub Actions、CRAN、Hackage、opam、Julia；各组件负责解析 lockfile 或清单（如 `pom.xml`、`go.mod`、`Cargo.lock`、`Gemfile.lock`、`composer.lock`、`packages.lock.json` / `packages.config`、`mix.lock`、`pubspec.lock`、`Package.resolved`、workflow 的 `uses:`、`renv.lock`、`cabal.project.freeze`、opam 锁定文件、`Manifest.toml`，npm 与 pip 兼容原有格式），生成 CycloneDX components 存入快照；解析失败写入 failed 快照并保留可读原因。
 - **F2 漏洞匹配与影响面分析**：按生态从 OSV 官方数据源更新（`index update`），每个生态写入一个 `format_version=3` 的 SQLite 单文件（`meta + records + vulns`，不存原始 JSON），首次或 `--force` 下载 `all.zip` 并在同一事务写入全部 `records`、non-withdrawn 的 `vulns` 行与 `meta`（随后 `VACUUM`）；之后把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 集合同构对比，水位线取 `MAX(records.modified)`，轻量增量流式早停，满 7 天或 `--full-diff` 做完整 diff 并清理远端删除条目；withdrawn 记录保留在 `records` 但不生成 `vulns` 行。匹配按注册表 `OSVName` 与 `MatchOSV` 查询 `vulns`（Packagist 接受带源前缀），按包名与该生态版本比较器（semver、PEP 440、Maven ComparableVersion、RubyGems、NuGet 等）匹配版本范围，给出最小修复版本；严重级别优先取 OSV 的 database_specific，其次由 CVSS 向量计算；同一漏洞按项目、组件、漏洞三级聚合。
-- **F3 影响面报告与升级建议**：桌面界面为 MyGO 原生 UI，四个页签（项目、影响面报告、快照历史、漏洞库），报告支持按项目、严重级别、漏洞 ID、组件名组合筛选（文本 300ms 防抖），漏洞详情原位展开，快照历史支持「全部项目」汇总与按项目回看；项目、漏洞、快照三类列表虚拟化，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调；漏洞库页展示 16 个生态的就绪/未准备状态、记录数与文件大小，支持单行更新、一键更新与刷新状态，任务中禁用按钮并显示进度与错误；新增进程内常驻自动化服务：启动对账后每 10 秒比对锁文件指纹与 OSV 戳，变化才自动重扫，每 6 小时对已就绪生态自动增量更新，手动与自动更新共用互斥锁，页头状态行实时显示监视状态与上次检查时间；SQLite 持久化，重新打开应用数据仍在。
+- **F3 影响面报告与升级建议**：桌面界面为 MyGO 原生 UI，四个页签（项目、影响面报告、快照历史、漏洞库），报告支持按项目、严重级别、漏洞 ID、组件名组合筛选（文本 300ms 防抖），漏洞详情原位展开，快照历史支持「全部项目」汇总与按项目回看；项目、漏洞、快照三类列表虚拟化，扫描在后台 goroutine 异步执行并在切页/关窗时丢弃回调；漏洞库页展示 16 个生态的就绪/未准备状态、记录数与文件大小，支持单行更新、一键更新与刷新状态，任务中禁用按钮并显示进度与错误；新增进程内常驻自动化服务：启动对账后每 10 秒比对锁文件指纹与 OSV 戳，变化才自动重扫，每 6 小时对已就绪生态自动增量更新，手动与自动更新共用互斥锁，页头状态行实时显示监视状态与上次检查时间；新增「暖纸 / 青夜」主题切换（默认暖纸）、空库首次一键下载（约 320 MB）引导、系统托盘（关窗隐藏继续常驻，菜单打开主窗口/退出）、日志落盘（`data/logs/app.log`）与配置（`data/config.json` + 环境变量）；SQLite 持久化，重新打开应用数据仍在。
 - **真实数据验证**：不存 raw 的 v3 单文件实测（2026-12-23 数据快照）npm（234,833 条记录，234,846 条目，69.5 MB / 72,900,608 字节，全量 26.8 秒）、PyPI（27,437 条记录，27,893 条目，34.1 MB / 35,753,984 字节，全量 6.6 秒；随后无变动轻量增量 0.6 秒），相比 v2（553.8 MB / 135.1 MB）显著缩小；另实测 Maven（7,391 条记录，15.8 MB，6.3 秒）、Go（10,291 条记录，13,089 条目，5.2 MB，4.5 秒）、crates.io（3,363 条记录，3,801 条目，1.3 MB，2.9 秒）；对 Files2Picture（npm，143 个组件）扫描命中 25 条漏洞（高危 14、中危 9、低危 2；旧快照四次为 24 条，与早期参考实现逐字段一致，OSV 更新后新增一条）；对 OptioBackend（pip）扫描时因 requirements.txt 未锁定精确版本返回失败与明确提示；多生态项目实测：optio-server（Maven，4 组件 0 命中）、bookshop（Maven，6 组件 1 命中）、RoboCopyGUI（crates.io，434 组件 16 命中）、ntqq-signsrv（crates.io，81 组件 4 命中）、sbom-impact（Go，26 组件 3 命中）。
-- **质量保障**：Go 侧 105 个测试函数覆盖 16 个生态的解析/归一化/版本边界、目录探测与优先级/空目录/缺失路径、CVSS 分级、v3 单文件全量写入、集合同构增量与完整 diff、withdrawn 存储与过滤、v2 旧文件未准备与全量重建、快照指纹列迁移与读写、OSV 数据戳、锁文件指纹稳定性与变化、常驻自动化（只在指纹变化时重扫、旧快照无指纹只补扫一次、自动更新只针对已就绪生态且可关闭、更新/扫描出错不中断循环、取消即停）、原生 UI 交互（`ui.NewTester` 覆盖添加→扫描→报告筛选→展开详情→快照→删除、全部项目快照汇总、选择文件夹的取消/错误/防重入与自动识别、手输路径识别与手动覆盖不回落，以及列表虚拟化、300ms 防抖、异步扫描取消、漏洞库状态与更新进度、页头常驻状态行）；另有可选的真实数据回归 `TestRealDataProjects`（对 Files2Picture 与 OptioBackend 做端到端扫描与报告汇总）；`go vet` 无告警；原生窗口实机走查通过（含常驻服务启动补扫三条旧快照后不再重复扫描）。
+- **质量保障**：Go 侧 125 个测试函数覆盖 16 个生态的解析/归一化/版本边界、目录探测与优先级/空目录/缺失路径、CVSS 分级、v3 单文件全量写入、集合同构增量与完整 diff、withdrawn 存储与过滤、v2 旧文件未准备与全量重建、快照指纹列迁移与读写、OSV 数据戳、锁文件指纹稳定性与变化、常驻自动化（只在指纹变化时重扫、旧快照无指纹只补扫一次、自动更新只针对已就绪生态且可关闭、更新/扫描出错不中断循环、取消即停）、数据根（`SBOM_IMPACT_ROOT` > exe 目录 > cwd）、日志创建与 1 MiB 轮转、配置加载/校验/环境变量覆盖、托盘菜单与图标、两套主题 token 与页头切换、空库首次下载引导（切到漏洞库页并启动全量更新、忙碌时不重入）、原生 UI 交互（`ui.NewTester` 覆盖添加→扫描→报告筛选→展开详情→快照→删除、全部项目快照汇总、选择文件夹的取消/错误/防重入与自动识别、手输路径识别与手动覆盖不回落，以及列表虚拟化、300ms 防抖、异步扫描取消、漏洞库状态与更新进度、页头常驻状态行）；另有可选的真实数据回归 `TestRealDataProjects`（对 Files2Picture 与 OptioBackend 做端到端扫描与报告汇总）；`go vet` 无告警；原生窗口实机走查通过（含常驻服务启动补扫三条旧快照后不再重复扫描；向窗口发 `WM_CLOSE` 后进程仍在、窗口隐藏；日志落到 `data/logs/app.log`）。
 
-同时也要诚实说明不足：系统为单机单用户，无账号与权限；常驻服务只在窗口开启期间运行，关窗即随进程退出，没有托盘常驻或系统服务，也不做告警推送；自动更新间隔 6 小时，间隔内仍需手动触发或等下一轮；本地不保留原始 OSV JSON、也不做额外压缩，将来 schema 变更或文件损坏需通过 `index update --force` 重新下载生成，旧 v2 文件也会被当作未准备并全量重建；Maven 仅解析直接依赖，`${prop}`、parent、dependencyManagement 为尽力解析，不处理外部 BOM import 与传递依赖；Go 不执行 `replace`，也不做完整 MVS 求解；各生态只接受其锁文件/清单中可确定的精确版本，PyPI 侧不做范围解析；报告汇总只统计当前筛选结果；界面自动化测试集中在原生 UI，Windows 以外的桌面平台未实机验证。
+同时也要诚实说明不足：系统为单机单用户，无账号与权限；常驻服务靠系统托盘保持后台运行（托盘创建失败时关窗即退出），不做开机自启与系统服务，也不做告警推送；托盘左键与菜单回调只按 MyGO API 实现并验证了关窗后进程存活，未做完整的人工点击验收；自动更新默认间隔 6 小时（可配置），间隔内仍需手动触发或等下一轮；本地不保留原始 OSV JSON、也不做额外压缩，将来 schema 变更或文件损坏需通过 `index update --force` 重新下载生成，旧 v2 文件也会被当作未准备并全量重建；Maven 仅解析直接依赖，`${prop}`、parent、dependencyManagement 为尽力解析，不处理外部 BOM import 与传递依赖；Go 不执行 `replace`，也不做完整 MVS 求解；各生态只接受其锁文件/清单中可确定的精确版本，PyPI 侧不做范围解析；报告汇总只统计当前筛选结果；界面自动化测试集中在原生 UI，Windows 以外的桌面平台未实机验证。
 
 ## 7.2 后续改进方向（向完整版毕业设计演进）
 
 结合开发中实际踩到的坑，后续可以从以下方向扩展：
 
-1. **OSV 数据规模与增量更新**：不存 raw 的 v3 单文件实测（2026-12-23）npm 234,833 条记录 / 69.5 MB、PyPI 27,437 条记录 / 34.1 MB，相比 v2 的 553.8 MB / 135.1 MB 显著下降；首次更新耗时 26.8 秒与 6.6 秒，之后无变动的轻量增量 0.6 秒。本地不留原始 JSON，schema 变更重建依赖 `index update --force` 重新下载；常驻服务已实现每 6 小时自动增量更新与变化自动重扫，后续可加托盘常驻（关窗后继续运行）与有漏洞新增时的系统通知。
+1. **OSV 数据规模与增量更新**：不存 raw 的 v3 单文件实测（2026-12-23）npm 234,833 条记录 / 69.5 MB、PyPI 27,437 条记录 / 34.1 MB，相比 v2 的 553.8 MB / 135.1 MB 显著下降；首次更新耗时 26.8 秒与 6.6 秒，之后无变动的轻量增量 0.6 秒。本地不留原始 JSON，schema 变更重建依赖 `index update --force` 重新下载；常驻服务已实现每 `auto_update_hours` 自动增量更新与变化自动重扫，且托盘可用时关窗后继续运行；后续可加开机自启/系统服务与有漏洞新增时的系统通知。
 2. **依赖解析深度**：`requirements.txt` 未锁定版本时当前直接报错并提示先 `pip freeze` / `pip-compile`；Maven 未解析传递依赖与 BOM import，Go 未执行 `replace`，GitHub Actions 仅提取 workflow 的 `uses:` 引用。后续可接入本地解析器（如 uv / pip-tools、Maven 依赖树）在离线条件下生成完整锁定版本后再匹配。
 3. **开发与交付流程**：开发中发现本地 Git 提交通道对尚未推送到远端的分支会报 Branch not found，因此本地 worktree 分支改用带签名的本地提交、合并时再 cherry-pick 回 main，保留了按天小步提交的历史。
-4. **功能扩展**：账号体系与基础权限、托盘常驻与告警推送、报告导出（CSV / PDF）、运行时可达性分析、自动生成修复 PR、OSV 之外的非包管理生态与私有源、原生 UI 的任务队列与取消落库、跨平台打包。
+4. **功能扩展**：账号体系与基础权限、开机自启与告警推送、报告导出（CSV / PDF）、运行时可达性分析、自动生成修复 PR、OSV 之外的非包管理生态与私有源、原生 UI 的任务队列与取消落库、跨平台打包。

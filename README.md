@@ -58,9 +58,10 @@ sbom-impact/
 ├── AGENTS.md            # 给 AI 的项目说明书
 ├── README.md            # 项目简介与启动方式
 ├── go.mod               # module sbom-impact
-├── main.go              # 原生 UI 入口；启动常驻自动化服务；index 子命令
-├── generate_windows.go  # //go:generate：Windows 输出 dist/sbom-impact.exe（-H=windowsgui）
-├── generate_other.go    # //go:generate：其他平台输出 dist/sbom-impact
+├── main.go              # 原生 UI 入口；常驻服务；日志/配置/托盘接线；index 子命令
+├── tray.go              # 系统托盘控制器（打开主窗口 / 退出）
+├── generate_windows.go  # //go:generate：Windows 输出 sbom-impact.exe（-H=windowsgui）
+├── generate_other.go    # //go:generate：其他平台输出 sbom-impact
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   └── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -72,35 +73,38 @@ sbom-impact/
 │   ├── osv/             # OSV 单文件存储与匹配、严重级别、同步（集合同构 + 流式增量 + 周期全量 diff）
 │   ├── report/          # 影响面聚合与排序
 │   ├── service/         # 项目添加 / 扫描；指纹（锁文件 sha256 + OSV 戳）
-│   ├── automation/      # 常驻服务：启动对账、10s 指纹轮询、变化才重扫、6h 自动增量更新
-│   ├── nativeui/        # 原生 UI：项目、报告、快照历史、漏洞库；页头常驻状态行
+│   ├── automation/      # 常驻服务：启动对账、指纹轮询、变化才重扫、周期自动增量更新
+│   ├── config/          # data/config.json + 环境变量覆盖（轮询间隔、自动更新开关与周期）
+│   ├── nativeui/        # 原生 UI：项目、报告、快照历史、漏洞库；页头常驻状态行与主题切换
 │   ├── osvindex/        # index 子命令逻辑（update / list）
-│   ├── paths/           # 仓库根与数据路径解析
-├── data/                # SQLite 数据库与各生态 OSV 数据（不入库）
-└── dist/                # 构建产物 sbom-impact.exe（不入库）
+│   ├── paths/           # 数据根（环境变量 > exe 目录 > cwd）与 data/logs/app.log 轮转
+├── data/                # SQLite 数据库、各生态 OSV 数据、config.json、logs/（不入库）
+└── sbom-impact.exe      # 构建产物（不入库；拷到哪，data/ 就落在哪）
 ```
 
 ## 构建与运行
 
 从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本。直接运行已构建的 exe 不需要任何运行时。
 
+数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物就在仓库根，所以 `data/` 落在仓库里；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
+
 ```powershell
-# 1) 构建（执行 generate_*.go 里的 //go:generate，按当前 GOOS 选择：Windows 输出 dist/sbom-impact.exe，其他平台输出 dist/sbom-impact）
+# 1) 构建（执行 generate_*.go 里的 //go:generate，按当前 GOOS 选择：Windows 输出 sbom-impact.exe，其他平台输出 sbom-impact）
 go generate ./...
 
 # 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）
 #    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出
-dist\sbom-impact.exe index update --ecosystem all | Out-String      # 首次下载 all.zip，之后默认增量（或逗号分隔 id）
-dist\sbom-impact.exe index list | Out-String                       # 表格列出各生态状态 / 记录数 / 条目数 / 文件大小
+sbom-impact.exe index update --ecosystem all | Out-String      # 首次下载 all.zip，之后默认增量（或逗号分隔 id）
+sbom-impact.exe index list | Out-String                       # 表格列出各生态状态 / 记录数 / 条目数 / 文件大小
 
 # 3) 运行（原生 UI，不监听端口）
-dist\sbom-impact.exe
+sbom-impact.exe
 
 # 4) 测试
 go test ./...
 ```
 
-`dist/sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `dist\sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
+`sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
 
 ### index update 同步策略
 
@@ -114,22 +118,30 @@ go test ./...
 
 ### 环境变量与数据位置
 
+- 数据根：`SBOM_IMPACT_ROOT` 可显式指定；否则取 exe 所在目录（exe 拿不到时回退当前工作目录）。
 - 漏洞数据目录：默认 `data/osv/`，每个生态一个文件（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_DATA_DIR` 环境变量或 `--data-dir` 可覆盖。
 - 数据库：默认 `data/sbom_impact.db`，`DATABASE_URL=sqlite:///...` 可覆盖；旧的 `projects.ecosystem` CHECK 与旧 `snapshots` 缺的指纹列会在打开时自动迁移，旧数据保留。
-- `SBOM_IMPACT_ROOT` 可显式指定仓库根目录。
-- `SBOM_IMPACT_AUTO_UPDATE=off` 关闭常驻服务的定时自动更新（监视与变化重扫照常）。
+- 日志：`data/logs/app.log`，超过 1 MiB 轮转为 `app.log.1`；启动信息、托盘不可用、自动化错误都写这里。
+- 配置：可选 `data/config.json`，缺省 `{"poll_seconds": 10, "auto_update": true, "auto_update_hours": 6}`；文件里的字段覆盖默认值，环境变量再覆盖文件：`SBOM_IMPACT_AUTO_UPDATE=off`、`SBOM_IMPACT_POLL_SECONDS`、`SBOM_IMPACT_AUTO_UPDATE_HOURS`。非法 JSON 或非正数会在日志里报错并回退默认值。
 - 扫描时若该生态没有可读的 OSV 数据文件，扫描仍成功但带 `warning`：提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
 - 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `data/osv`）后运行 `go test ./internal/service -run TestRealDataProjects -v`。
 
 ### 常驻自动监视
 
-窗口开着期间，同一进程内的 `internal/automation` 服务一直在跑：
+应用运行期间，同一进程内的 `internal/automation` 服务一直在跑：
 
-- 启动先对账一次，之后每 10 秒比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与最新快照里存的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并追加一条快照；旧快照没有指纹时启动后会各补扫一条。
-- 每 6 小时对**已有本地数据库**的生态做一次增量更新（不自动首次下载未准备的生态），更新完自动重扫受影响项目；也可用 `SBOM_IMPACT_AUTO_UPDATE=off` 关掉定时更新。
+- 启动先对账一次，之后每 `poll_seconds`（默认 10 秒）比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与最新快照里存的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并追加一条快照；旧快照没有指纹时启动后会各补扫一条。
+- 每 `auto_update_hours`（默认 6 小时）对**已有本地数据库**的生态做一次增量更新（不自动首次下载未准备的生态），更新完自动重扫受影响项目；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关掉定时更新。
 - 手动「扫描」按钮始终追加新快照；漏洞库页的手动更新与自动更新共用同一把互斥锁，不会同时写同一个文件。
-- 页头状态行显示「自动监视中：每 10 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫/更新或最近错误也在这里。关窗即随进程退出，不做托盘或系统服务。
+- 页头状态行显示「自动监视中：每 10 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫/更新或最近错误也在这里。
+- **托盘常驻**：窗口可关闭时进程不退出，而是隐藏到系统托盘继续运行常驻服务；左键点击托盘或右键菜单「打开主窗口」恢复窗口，菜单「退出」才真正结束进程。托盘创建失败时记日志并退回「关窗即退出」。不做开机自启与系统服务。
 
 ### 原生 UI 的「漏洞库」页
 
-第四个页签「漏洞库」每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」操作；页头提供「一键更新」与「刷新状态」。更新在后台 goroutine 执行，显示进度文本，任务进行中禁用按钮，完成后自动刷新状态，出错显示错误信息；单行更新与「一键更新」都调用与 CLI 相同的 `osv.UpdateEcosystem`（有本地数据走轻量增量，首次或满 7 天走全量流程），并与常驻服务的定时更新共用互斥锁。项目页在没有任何可用生态数据时显示「漏洞库未准备」提示与「前往漏洞库」跳转按钮。
+第四个页签「漏洞库」每行展示生态、OSV 名称、状态（就绪 / 未准备）、记录数、文件大小与「更新」操作；页头提供「一键更新」与「刷新状态」。更新在后台 goroutine 执行，显示进度文本，任务进行中禁用按钮，完成后自动刷新状态，出错显示错误信息；单行更新与「一键更新」都调用与 CLI 相同的 `osv.UpdateEcosystem`（有本地数据走轻量增量，首次或满 7 天走全量流程），并与常驻服务的定时更新共用互斥锁。
+
+首次安装（没有任何生态数据）时，项目页提示会直接给出「一键下载漏洞数据（约 320 MB）」：点击后切到漏洞库页并开始全量更新，完成后项目页提示自动消失，之后即可离线使用。
+
+### 原生 UI 主题
+
+复用 Hana 的两套主题 token：默认「暖纸」（宣纸底 `#F5EFE4`、卡面 `#FBF7EE`、墨色 `#2A2622`、印章青蓝 `#537D96`、3px 圆角与 0.5px 边线）和「青夜」（深灰蓝底 `#383E43`、卡面 `#41484E`、文字 `#EBEEF0`、强调蓝 `#93BCD8`、6px 圆角）。页头右侧按钮在两者之间切换，颜色、圆角与边线随主题变化。
