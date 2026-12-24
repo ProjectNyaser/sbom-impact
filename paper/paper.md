@@ -249,8 +249,8 @@ flowchart TB
 
 ## 6.1 运行环境要求
 
-- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建只用 Go 工具链，不依赖平台专用构建脚本
-- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（执行 `go build`，参数见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
+- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为仓库根 `package.json` 的 pnpm 脚本（`pnpm run build`）
+- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`pnpm run build`，即执行 `go build -trimpath -ldflags "-H=windowsgui" -o dist\sbom-impact.exe .`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）与 pnpm（Node.js）
 - **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据文件默认写到仓库根目录的 `data/sbom_impact.db`，不纳入版本管理
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新，每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
 - **图形环境**：界面由 MyGO 原生绘制，不依赖浏览器、WebView 或系统 WebView2 Runtime
@@ -264,9 +264,9 @@ flowchart TB
 git clone https://github.com/ProjectNyaser/sbom-impact.git
 cd sbom-impact
 
-# 2. 可选：从源码构建（编译 Go，输出 dist/sbom-impact.exe）
-#    只需要 Go 1.27+；直接使用预构建 exe 可跳过此步
-go build -trimpath -ldflags "-H=windowsgui" -o dist\sbom-impact.exe .
+# 2. 可选：从源码构建（package.json 脚本，输出 dist/sbom-impact.exe）
+#    需要 Go 1.27+ 与 pnpm；直接使用预构建 exe 可跳过此步
+pnpm run build
 
 # 3. 准备本地 OSV 数据（默认目录 data/osv，每生态一个 SQLite 文件）
 #    首次更新下载该生态 all.zip 并写入单文件（全部 16 个生态体积取决于网络）

@@ -30,7 +30,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 ## 3. 构建与运行命令
 
-从源码构建依赖：Go 1.27+ 在 PATH 中（本机在 `E:\Dev\go\bin`）。
+从源码构建依赖：Go 1.27+ 在 PATH 中（本机在 `E:\Dev\go\bin`），构建入口用 pnpm（`package.json` 的 `build` / `test` / `vet` 脚本，分别对应下面的 go 命令）。
 
 数据准备与同步：
 
@@ -41,9 +41,9 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 构建与运行：
 
-- 构建：`go build -trimpath -ldflags "-H=windowsgui" -o dist\sbom-impact.exe .`（输出单一 `dist/sbom-impact.exe`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
+- 构建：`pnpm run build`（`package.json` 脚本，等价于 `go build -trimpath -ldflags "-H=windowsgui" -o dist\sbom-impact.exe .`，输出单一 `dist/sbom-impact.exe`，不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）
 - 运行：`dist\sbom-impact.exe`
-- 测试：`go test ./...`；静态检查 `go vet ./...`
+- 测试：`pnpm run test` 或 `go test ./...`；静态检查 `pnpm run vet` 或 `go vet ./...`
 
 ## 4. 红线与禁区
 

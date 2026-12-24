@@ -6,6 +6,9 @@
 # 构建产物
 dist/
 
+# pnpm
+node_modules/
+
 # 本地代理工作树
 .hana/
 

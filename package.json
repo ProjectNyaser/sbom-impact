@@ -1,0 +1,9 @@
+{
+  "name": "sbom-impact",
+  "private": true,
+  "scripts": {
+    "build": "go build -trimpath -ldflags \"-H=windowsgui\" -o dist/sbom-impact.exe .",
+    "test": "go test ./...",
+    "vet": "go vet ./..."
+  }
+}
