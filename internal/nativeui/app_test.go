@@ -362,7 +362,7 @@ func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("高危（high）"); err != nil {
+	if err := tt.Click("高危 (high)"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

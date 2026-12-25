@@ -178,7 +178,7 @@ func severityOptionName(v string) string {
 	if v == "" {
 		return "全部级别"
 	}
-	return fmt.Sprintf("%s（%s）", severityLabel(v), v)
+	return fmt.Sprintf("%s (%s)", severityLabel(v), v)
 }
 
 func projectIDString(id int64) string {
