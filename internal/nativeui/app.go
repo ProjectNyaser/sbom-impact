@@ -70,9 +70,11 @@ type App struct {
 	expanded        *ui.Signal[string]
 
 	snapProject *ui.Signal[string]
+	snapView    *ui.Signal[bool]
 	snapshots   *ui.Signal[[]store.SnapshotSummary]
 	snapError   *ui.Signal[string]
 	snapMissing *ui.Signal[bool]
+	addFormOpen *ui.Signal[bool]
 
 	indexGen        uint64
 	indexRows       *ui.Signal[[]IndexRow]
@@ -138,9 +140,11 @@ func New(st *store.Store) *App {
 		filterComponent:    ui.NewSignal(""),
 		expanded:           ui.NewSignal(""),
 		snapProject:        ui.NewSignal(""),
+		snapView:           ui.NewSignal(false),
 		snapshots:          ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
 		snapError:          ui.NewSignal(""),
 		snapMissing:        ui.NewSignal(false),
+		addFormOpen:        ui.NewSignal(false),
 		indexRows:          ui.NewSignalFunc([]IndexRow{}, nil),
 		indexReadyCount:    ui.NewSignal(0),
 		indexBusy:          ui.NewSignal(false),
@@ -422,7 +426,8 @@ func (a *App) deleteProject(id int64) {
 func (a *App) showSnapshots(id int64) {
 	a.snapProject.Set(projectIDString(id))
 	a.reloadSnapshots()
-	a.tab.Set(2)
+	a.tab.Set(0)
+	a.snapView.Set(true)
 }
 
 func (a *App) toggleExpanded(osvID string) {

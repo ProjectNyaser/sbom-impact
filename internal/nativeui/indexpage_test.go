@@ -48,7 +48,7 @@ func TestNativeProjectEmptyDataHintJumpsToLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if app.tab.Peek() != 3 {
+	if app.tab.Peek() != 2 {
 		t.Fatalf("tab = %d, want library page", app.tab.Peek())
 	}
 	if !tt.HasText("一键更新") || !tt.HasText("未准备") {

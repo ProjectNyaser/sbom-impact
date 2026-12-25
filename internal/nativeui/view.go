@@ -87,15 +87,20 @@ func (a *App) View() {
 			ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) {
 				a.startAutomationPoll(c)
 			})
-			ui.Row().Style(tabsStyle).Children(func() {
-				ui.Tabs(a.tab, "项目", "影响面报告", "快照历史", "漏洞库")
+			ui.Show(func() bool { return a.snapView.Get() }, func() {
+				a.snapshotsPane()
+			}, func() {
+				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(tabsStyle).Children(func() {
+						ui.Tabs(a.tab, "项目", "影响面报告", "漏洞库")
+					})
+					ui.TabPanels(a.tab,
+						func() { a.projectsPane(c) },
+						func() { a.reportPane(c) },
+						func() { a.indexPane(c) },
+					)
+				})
 			})
-			ui.TabPanels(a.tab,
-				func() { a.projectsPane(c) },
-				func() { a.reportPane(c) },
-				func() { a.snapshotsPane() },
-				func() { a.indexPane(c) },
-			)
 		})
 	})
 }
@@ -110,7 +115,18 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) { a.reloadProjects() })
 		ui.Watch(func() string { return a.formPath.Get() }, func(next, _ string) { a.detectPath(next) })
 
-		paneHeading("项目", "接入本地项目，扫描依赖生成 SBOM 并匹配本地漏洞库。")
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(12), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(280), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text("项目").Style(s.FontSize(16), s.FontWeight(s.Semibold))
+				ui.Text("接入本地项目，扫描依赖生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+			})
+			ui.PrimaryButton(func() string {
+				if a.addFormOpen.Get() {
+					return "收起"
+				}
+				return "添加项目"
+			}).Label("添加项目表单").OnClick(func() { a.addFormOpen.Set(!a.addFormOpen.Get()) })
+		})
 
 		ui.Show(func() bool { return a.indexReadyCount.Get() == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
@@ -120,46 +136,47 @@ func (a *App) projectsPane(c *ui.Context) {
 					Label("一键下载漏洞数据").
 					Disabled(func() bool { return a.indexBusy.Get() }).
 					OnClick(func() {
-						a.tab.Set(3)
+						a.tab.Set(2)
 						a.startIndexUpdate(a.rootContext(c))
 					})
 			})
 		})
 
-		ui.Column().Style(cardStyle).Children(func() {
-			ui.Text("添加项目").Style(s.FontWeight(s.Semibold))
-			ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.End)).Children(func() {
-				field("项目名称（可选）", func() {
-					ui.TextInput(a.formName).Placeholder("留空则取目录名").Label("项目名称").Style(s.Width(180))
-				})
-				field("本地路径", func() {
-					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.TextInput(a.formPath).
-							Placeholder(`例如 E:\Projects\my-app`).
-							OnSubmit(a.addProject).
-							Label("本地路径").
-							Style(s.Width(260))
-						ui.Button(func() string {
-							if a.pickBusy.Get() {
-								return "选择中…"
-							}
-							return "选择文件夹…"
-						}).
-							Label("选择文件夹…").
-							Disabled(func() bool { return a.pickBusy.Get() }).
-							OnClick(func() { a.startPickDir(c) })
+		ui.Show(func() bool { return a.addFormOpen.Get() }, func() {
+			ui.Column().Style(cardStyle).Children(func() {
+				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.End)).Children(func() {
+					field("项目名称（可选）", func() {
+						ui.TextInput(a.formName).Placeholder("留空则取目录名").Label("项目名称").Style(s.Width(180))
 					})
+					field("本地路径", func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.TextInput(a.formPath).
+								Placeholder(`例如 E:\Projects\my-app`).
+								OnSubmit(a.addProject).
+								Label("本地路径").
+								Style(s.Width(260))
+							ui.Button(func() string {
+								if a.pickBusy.Get() {
+									return "选择中…"
+								}
+								return "选择文件夹…"
+							}).
+								Label("选择文件夹…").
+								Disabled(func() bool { return a.pickBusy.Get() }).
+								OnClick(func() { a.startPickDir(c) })
+						})
+					})
+					field("生态", func() {
+						ui.SelectNamed(a.formEcosystem, ecosystemOptions(), ecosystemDisplayName).Label("生态")
+					})
+					ui.PrimaryButton("添加项目").OnClick(a.addProject)
 				})
-				field("生态", func() {
-					ui.SelectNamed(a.formEcosystem, ecosystemOptions(), ecosystemDisplayName).Label("生态")
+				ui.Show(func() bool { return a.formDetectHint.Get() != "" }, func() {
+					ui.Text(a.formDetectHint).Style(mutedStyle)
 				})
-				ui.PrimaryButton("添加项目").OnClick(a.addProject)
-			})
-			ui.Show(func() bool { return a.formDetectHint.Get() != "" }, func() {
-				ui.Text(a.formDetectHint).Style(mutedStyle)
-			})
-			ui.Show(func() bool { return a.formError.Get() != "" }, func() {
-				ui.Text(a.formError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				ui.Show(func() bool { return a.formError.Get() != "" }, func() {
+					ui.Text(a.formError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				})
 			})
 		})
 
@@ -170,7 +187,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
-				ui.Text("在上方填写本地项目路径并选择生态，添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+				ui.Text("点击右上角「添加项目」展开表单，填写本地路径并选择生态；添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
 			})
 		}, func() {
 			ui.Column().Style(listCard).Children(func() {
@@ -436,7 +453,11 @@ func (a *App) snapshotsPane() {
 			a.reloadSnapshots()
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.End), s.Wrap(true)).Children(func() {
-			ui.Row().Style(s.Grow(1), s.MinWidth(280), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Button("← 返回项目列表").Label("返回项目列表").OnClick(func() {
+				a.snapView.Set(false)
+				a.tab.Set(0)
+			})
+			ui.Row().Style(s.Grow(1), s.MinWidth(240), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text("快照历史").Style(s.FontSize(16), s.FontWeight(s.Semibold))
 				ui.Text("每次扫描追加一条快照，保留历史用于对比新增与已修复漏洞。").Style(mutedStyle)
 			})

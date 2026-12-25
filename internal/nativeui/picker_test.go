@@ -30,6 +30,7 @@ func TestNativePickFolderDetectsEcosystem(t *testing.T) {
 			app.pickDirFn = func() (string, error) { return dir, nil }
 			tt := ui.NewTester(app.View, 1280, 820)
 			tt.Frame()
+			openAddForm(t, tt)
 			if err := tt.Click("选择文件夹…"); err != nil {
 				t.Fatal(err)
 			}
@@ -57,6 +58,7 @@ func TestNativePickFolderCancelKeepsForm(t *testing.T) {
 	app.pickDirFn = func() (string, error) { return "", nil }
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
+	openAddForm(t, tt)
 	if app.formEcosystem.Get() != "npm" {
 		t.Fatalf("initial detection failed: %q", app.formEcosystem.Get())
 	}
@@ -77,6 +79,7 @@ func TestNativePickFolderErrorShowsFormError(t *testing.T) {
 	app.pickDirFn = func() (string, error) { return "", os.ErrPermission }
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
+	openAddForm(t, tt)
 	if err := tt.Click("选择文件夹…"); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +109,7 @@ func TestNativePickFolderDisablesButtonWhileOpen(t *testing.T) {
 	}
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
+	openAddForm(t, tt)
 	if err := tt.Click("选择文件夹…"); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +147,7 @@ func TestNativeTypingDetectsAndManualOverrideSticks(t *testing.T) {
 	}
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
+	openAddForm(t, tt)
 	if err := tt.Focus("本地路径"); err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +195,7 @@ func TestNativeDetectUnknownPathShowsHint(t *testing.T) {
 	unknown := t.TempDir()
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
+	openAddForm(t, tt)
 	if err := tt.Focus("本地路径"); err != nil {
 		t.Fatal(err)
 	}
