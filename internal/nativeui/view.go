@@ -161,6 +161,10 @@ func (a *App) projectsPane(c *ui.Context) {
 			ui.Text(a.projectsError).Style(s.TextColor(s.Palette.Danger))
 		})
 
+		ui.Show(func() bool { return len(a.projects.Get()) > 0 }, func() {
+			a.batchBar(c)
+		})
+
 		ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
@@ -182,6 +186,7 @@ func (a *App) projectsPane(c *ui.Context) {
 func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 	ui.Column().Style(cardStyle).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			a.projectSelectButton(p)
 			ui.Text(p.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 			ui.Badge(p.Ecosystem)
 			ui.Spacer()
@@ -190,16 +195,17 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 					return "扫描中…"
 				}
 				return "扫描"
-			}).Label("扫描 " + p.Name).Disabled(func() bool { return a.scanning.Get()[p.ID] }).OnClick(func() { a.startScan(p.ID, c) })
+			}).Label("扫描 " + p.Name).Disabled(func() bool { return a.scanning.Get()[p.ID] || a.batchScanning.Get() }).OnClick(func() { a.startScan(p.ID, c) })
 			ui.Button("查看快照").Label("查看快照 " + p.Name).OnClick(func() { a.showSnapshots(p.ID) })
 			ui.Show(func() bool { return a.confirmDelete.Get() == p.ID }, func() {
 				ui.Button("确认删除").
 					Label("确认删除 "+p.Name).
 					Style(s.Background(s.Palette.Danger), s.TextColor(s.Palette.AccentText)).
+					Disabled(func() bool { return a.batchScanning.Get() }).
 					OnClick(func() { a.deleteProject(p.ID) })
-				ui.Button("取消").Label("取消删除 " + p.Name).OnClick(func() { a.confirmDelete.Set(0) })
+				ui.Button("取消").Label("取消删除 " + p.Name).Disabled(func() bool { return a.batchScanning.Get() }).OnClick(func() { a.confirmDelete.Set(0) })
 			}, func() {
-				ui.Button("删除").Label("删除 " + p.Name).OnClick(func() { a.confirmDelete.Set(p.ID) })
+				ui.Button("删除").Label("删除 " + p.Name).Disabled(func() bool { return a.batchScanning.Get() }).OnClick(func() { a.confirmDelete.Set(p.ID) })
 			})
 		})
 		projectPathBox(p.Path)

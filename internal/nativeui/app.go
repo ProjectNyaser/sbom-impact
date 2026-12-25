@@ -54,6 +54,12 @@ type App struct {
 	scanning       *ui.Signal[map[int64]bool]
 	confirmDelete  *ui.Signal[int64]
 
+	selectedProjects   *ui.Signal[map[int64]bool]
+	confirmBatchDelete *ui.Signal[bool]
+	batchScanning      *ui.Signal[bool]
+	batchProgress      *ui.Signal[string]
+	batchGen           uint64
+
 	reportSeq       uint64
 	reportData      *ui.Signal[report.Impact]
 	reportError     *ui.Signal[string]
@@ -103,40 +109,44 @@ func (a *App) rootContext(fallback *ui.Context) *ui.Context {
 
 func New(st *store.Store) *App {
 	a := &App{
-		st:              st,
-		scanJobs:        map[int64]uint64{},
-		tab:             ui.NewSignal(0),
-		mount:           ui.NewSignal(0),
-		themeMode:       ui.NewSignal(themeModeSystem),
-		systemDark:      ui.NewSignal(false),
-		projects:        ui.NewSignalFunc([]store.ProjectSummary{}, nil),
-		projectsError:   ui.NewSignal(""),
-		formName:        ui.NewSignal(""),
-		formPath:        ui.NewSignal(""),
-		formEcosystem:   ui.NewSignal("npm"),
-		formError:       ui.NewSignal(""),
-		formDetectHint:  ui.NewSignal(""),
-		pickBusy:        ui.NewSignal(false),
-		scanMessages:    ui.NewSignalFunc(map[int64]string{}, maps.Equal),
-		scanning:        ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
-		confirmDelete:   ui.NewSignal(int64(0)),
-		reportData:      ui.NewSignalFunc(report.Impact{}, func(a, b report.Impact) bool { return reflect.DeepEqual(a, b) }),
-		reportError:     ui.NewSignal(""),
-		filterProject:   ui.NewSignal(""),
-		filterSeverity:  ui.NewSignal(""),
-		filterOSV:       ui.NewSignal(""),
-		filterComponent: ui.NewSignal(""),
-		expanded:        ui.NewSignal(""),
-		snapProject:     ui.NewSignal(""),
-		snapshots:       ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
-		snapError:       ui.NewSignal(""),
-		snapMissing:     ui.NewSignal(false),
-		indexRows:       ui.NewSignalFunc([]IndexRow{}, nil),
-		indexReadyCount: ui.NewSignal(0),
-		indexBusy:       ui.NewSignal(false),
-		indexProgress:   ui.NewSignal(""),
-		indexError:      ui.NewSignal(""),
-		autoStatus:      ui.NewSignal(""),
+		st:                 st,
+		scanJobs:           map[int64]uint64{},
+		tab:                ui.NewSignal(0),
+		mount:              ui.NewSignal(0),
+		themeMode:          ui.NewSignal(themeModeSystem),
+		systemDark:         ui.NewSignal(false),
+		projects:           ui.NewSignalFunc([]store.ProjectSummary{}, nil),
+		projectsError:      ui.NewSignal(""),
+		formName:           ui.NewSignal(""),
+		formPath:           ui.NewSignal(""),
+		formEcosystem:      ui.NewSignal("npm"),
+		formError:          ui.NewSignal(""),
+		formDetectHint:     ui.NewSignal(""),
+		pickBusy:           ui.NewSignal(false),
+		scanMessages:       ui.NewSignalFunc(map[int64]string{}, maps.Equal),
+		scanning:           ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
+		confirmDelete:      ui.NewSignal(int64(0)),
+		selectedProjects:   ui.NewSignalFunc(map[int64]bool{}, maps.Equal),
+		confirmBatchDelete: ui.NewSignal(false),
+		batchScanning:      ui.NewSignal(false),
+		batchProgress:      ui.NewSignal(""),
+		reportData:         ui.NewSignalFunc(report.Impact{}, func(a, b report.Impact) bool { return reflect.DeepEqual(a, b) }),
+		reportError:        ui.NewSignal(""),
+		filterProject:      ui.NewSignal(""),
+		filterSeverity:     ui.NewSignal(""),
+		filterOSV:          ui.NewSignal(""),
+		filterComponent:    ui.NewSignal(""),
+		expanded:           ui.NewSignal(""),
+		snapProject:        ui.NewSignal(""),
+		snapshots:          ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
+		snapError:          ui.NewSignal(""),
+		snapMissing:        ui.NewSignal(false),
+		indexRows:          ui.NewSignalFunc([]IndexRow{}, nil),
+		indexReadyCount:    ui.NewSignal(0),
+		indexBusy:          ui.NewSignal(false),
+		indexProgress:      ui.NewSignal(""),
+		indexError:         ui.NewSignal(""),
+		autoStatus:         ui.NewSignal(""),
 	}
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
@@ -198,6 +208,7 @@ func (a *App) reloadProjects() {
 	}
 	a.projectsError.Set("")
 	a.projects.Set(items)
+	a.pruneProjectSelection(items)
 }
 
 // reloadReport applies only the newest request, so an older result never
@@ -373,6 +384,10 @@ func (a *App) startScan(id int64, c *ui.Context) {
 // goes away or the window closes. The scans themselves finish writing to the
 // database; the next visit reloads the result from it.
 func (a *App) cancelScans() {
+	a.batchGen++
+	a.batchScanning.Set(false)
+	a.batchProgress.Set("")
+	a.confirmBatchDelete.Set(false)
 	if len(a.scanJobs) == 0 && len(a.scanning.Peek()) == 0 {
 		return
 	}
