@@ -71,9 +71,7 @@ func (a *App) View() {
 					})
 					ui.Spacer()
 					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-						themeModeButton(a, themeModeLight, "浅色主题", sunIcon)
-						themeModeButton(a, themeModeDark, "深色主题", moonIcon)
-						themeModeButton(a, themeModeSystem, "跟随系统", systemIcon)
+						themeModeButton(a)
 					})
 				})
 			})

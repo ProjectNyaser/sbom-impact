@@ -44,18 +44,25 @@ func TestNativeThemeModes(t *testing.T) {
 		t.Fatalf("warm paper background pixel = %#v", p)
 	}
 
-	if err := tt.Click("深色主题"); err != nil {
+	if err := tt.Click("切换主题：跟随系统"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if app.themeMode.Get() != themeModeLight || app.currentTheme() != warmPaperTheme {
+		t.Fatalf("follow-system should cycle to light: %q", app.themeMode.Get())
+	}
+	if err := tt.Click("切换主题：浅色主题"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if app.themeMode.Get() != themeModeDark || app.currentTheme() != midnightTheme {
-		t.Fatalf("dark mode did not switch to midnight: %q", app.themeMode.Get())
+		t.Fatalf("light should cycle to dark: %q", app.themeMode.Get())
 	}
 	if p := tt.Image().RGBAAt(5, 5); p.R != 0x38 || p.G != 0x3E || p.B != 0x43 {
 		t.Fatalf("midnight background pixel = %#v", p)
 	}
 
-	if err := tt.Click("跟随系统"); err != nil {
+	if err := tt.Click("切换主题：深色主题"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -71,11 +78,11 @@ func TestNativeThemeModes(t *testing.T) {
 	}
 
 	app.systemDark.Set(true)
-	if err := tt.Click("浅色主题"); err != nil {
+	if err := tt.Click("切换主题：跟随系统"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if app.currentTheme() != warmPaperTheme {
+	if app.themeMode.Get() != themeModeLight || app.currentTheme() != warmPaperTheme {
 		t.Fatal("explicit light mode must override a dark system")
 	}
 }

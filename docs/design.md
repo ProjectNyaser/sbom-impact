@@ -24,7 +24,7 @@ flowchart LR
 
 - 桌面端：纯 Go + MyGO 单进程应用，无 cgo，不监听端口。MyGO 原生 UI 直接绘制四个页面（项目、影响面报告、快照历史、漏洞库），无 WebView、无前端构建链。
 - 常驻自动化：窗口运行期间同一进程内运行 `internal/automation`，启动先对账，之后每 `poll_seconds`（默认 60 秒）比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；每 `auto_update_hours`（默认 6 小时）对已有本地数据库的生态做一次增量更新，更新后自动重扫受影响项目；运行状态显示在窗口页头。窗口关闭时若托盘可用则隐藏到托盘继续运行，托盘菜单可打开主窗口或退出；托盘不可用则关窗即退出。
-- 运行环境约定：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd（不嗅探开发标记；开发时 exe 建在仓库根）；配置 `data/config.json` + 环境变量；日志 `data/logs/app.log` 1 MiB 轮转；原生 UI 默认跟随系统（系统浅色用暖纸、深色用青夜），页头三个图标按钮可切浅色 / 深色 / 跟随系统并同步窗口外观来源。
+- 运行环境约定：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd（不嗅探开发标记；开发时 exe 建在仓库根）；配置 `data/config.json` + 环境变量；日志 `data/logs/app.log` 1 MiB 轮转；原生 UI 默认跟随系统（系统浅色用暖纸、深色用青夜），页头一个主题图标按钮按 跟随系统 → 浅色 → 深色 循环并同步窗口外观来源。
 - 服务层与逻辑层：`internal/service` 提供项目添加与扫描，界面直接调用；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
 - 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，只存同步状态 `records` 与匹配用 `vulns`，不存原始 JSON），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
 - 不依赖外部服务，扫描与查看报告全程离线。
@@ -47,7 +47,7 @@ flowchart LR
 | 层 | 位置 | 职责 |
 | --- | --- | --- |
 | 窗口入口 | `main.go` | 打开原生 UI 窗口并设置窗口图标；`index` 子命令提供 update / list |
-| 界面层 | `internal/nativeui/` | MyGO 原生 UI 四页、筛选防抖、异步扫描状态与回调保护、添加项目的文件夹选择（`pickDirFn` 可注入）与路径变化自动识别生态（`detectFn` 可注入）、漏洞库状态与后台同步、常驻状态行、空库首次下载引导、暖纸/青夜两套主题与浅色/深色/跟随系统三图标切换 |
+| 界面层 | `internal/nativeui/` | MyGO 原生 UI 四页、筛选防抖、异步扫描状态与回调保护、添加项目的文件夹选择（`pickDirFn` 可注入）与路径变化自动识别生态（`detectFn` 可注入）、漏洞库状态与后台同步、常驻状态行、空库首次下载引导、暖纸/青夜两套主题与单图标三态轮换 |
 | 窗口与托盘 | `main.go`、`tray.go`、`icon.go`、`assets/icon/` | 启动时开日志、读配置、拉起自动化与托盘；关窗隐藏到托盘，托盘菜单打开主窗口/退出；托盘不可用时关窗即退出；窗口/托盘/exe 统一自定义图标（深墨圆角方块上的暖纸立方体包 + 橙色闪电），exe 资源带版本信息 1.0.0（`rsrc_windows_amd64.syso`） |
 | 服务层 | `internal/service/` | 项目添加与扫描 |
 | 逻辑层 | `internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |

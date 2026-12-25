@@ -136,20 +136,52 @@ var (
 	systemIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>`))
 )
 
-func themeModeButton(a *App, mode, label string, icon *ui.SVG) {
-	ui.ButtonBase().Label(label).
+func (a *App) cycleThemeMode() {
+	switch a.themeMode.Peek() {
+	case themeModeLight:
+		a.setThemeMode(themeModeDark)
+	case themeModeDark:
+		a.setThemeMode(themeModeSystem)
+	default:
+		a.setThemeMode(themeModeLight)
+	}
+}
+
+func themeModeLabel(mode string) string {
+	switch mode {
+	case themeModeLight:
+		return "浅色主题"
+	case themeModeDark:
+		return "深色主题"
+	default:
+		return "跟随系统"
+	}
+}
+
+func themeModeIcon(mode string) *ui.SVG {
+	switch mode {
+	case themeModeLight:
+		return sunIcon
+	case themeModeDark:
+		return moonIcon
+	default:
+		return systemIcon
+	}
+}
+
+func themeModeButton(a *App) {
+	ui.ButtonBase().
+		Label(func() string { return "切换主题：" + themeModeLabel(a.themeMode.Get()) }).
+		Tooltip(func() string { return "当前：" + themeModeLabel(a.themeMode.Get()) + "（点击切换）" }).
 		Style(
 			s.Direction(s.Horizontal), s.Align(s.Center), s.Padding(5, 6), s.Radius(5),
-			s.Dynamic(func() s.Attr {
-				if a.themeMode.Get() == mode {
-					return s.Of(s.Background(s.Palette.Selection), s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent))
-				}
-				return s.Of(s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.TextMuted))
-			}),
+			s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.TextMuted),
 		).
-		OnClick(func() { a.setThemeMode(mode) }).
+		OnClick(func() { a.cycleThemeMode() }).
 		Children(func() {
-			ui.Icon(icon).Style(s.Width(15), s.Height(15))
+			ui.Dynamic(func() {
+				ui.Icon(themeModeIcon(a.themeMode.Get())).Style(s.Width(15), s.Height(15))
+			})
 		})
 }
 
