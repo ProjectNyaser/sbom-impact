@@ -226,8 +226,11 @@ func (a *App) projectSelectButton(p store.ProjectSummary) {
 }
 
 func (a *App) batchBar(c *ui.Context) {
-	ui.Column().Style(cardStyle).Children(func() {
-		ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.Center)).Children(func() {
+	ui.Column().Style(
+		s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 8, 0),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
+	).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
 			ui.Button(func() string {
 				if a.allProjectsSelected() {
 					return "取消全选"

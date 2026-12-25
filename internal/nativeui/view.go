@@ -29,24 +29,30 @@ func ecosystemDisplayName(id string) string {
 
 var (
 	pageStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background))
-	headerStyle  = s.Of(s.Width(s.Fill), s.Padding(16, 20, 8, 20), s.Gap(2))
+	headerStyle  = s.Of(s.Width(s.Fill), s.Padding(12, 20, 6, 20), s.Gap(2))
 	tabsStyle    = s.Of(s.Width(s.Fill), s.Padding(0, 16), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
-	paneStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(14))
-	cardStyle    = s.Of(s.Width(s.Fill), s.Padding(16), s.Gap(10), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
+	paneStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(10))
+	cardStyle    = s.Of(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
 	listCard     = s.Of(cardStyle, s.Grow(1), s.MinHeight(0))
-	statCard     = s.Of(s.Padding(12, 14), s.Gap(2), s.MinWidth(150), s.Grow(1), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
+	statCard     = s.Of(s.Padding(10, 12), s.Gap(2), s.MinWidth(150), s.Grow(1), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
 	mutedStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	fieldStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	detailStyle  = s.Of(s.Width(s.Fill), s.Padding(12), s.Gap(6), s.Background(s.Palette.Background), s.Radius(themeRadius))
-	tableHeadRow = s.Of(s.Width(s.Fill), s.Gap(8), s.Padding(0, 0, 6, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
-	pathBoxStyle = s.Of(s.Width(s.Fill), s.Padding(5, 8), s.Radius(themeRadius), s.Background(s.Palette.Background))
+	detailStyle  = s.Of(s.Width(s.Fill), s.Padding(10), s.Gap(4), s.Background(s.Palette.Background), s.Radius(themeRadius))
+	tableHeadRow = s.Of(s.Width(s.Fill), s.Gap(8), s.Padding(0, 0, 4, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
 	pathText     = s.Of(s.Font("monospace"), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 )
 
 func field(label string, build func()) {
-	ui.Column().Style(s.Gap(4)).Children(func() {
+	ui.Column().Style(s.Gap(3)).Children(func() {
 		ui.Text(label + "：").Style(fieldStyle)
 		build()
+	})
+}
+
+func paneHeading(title, subtitle string) {
+	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+		ui.Text(subtitle).Style(mutedStyle)
 	})
 }
 
@@ -61,12 +67,15 @@ func (a *App) View() {
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Themed(a.currentTheme).Style(pageStyle).Children(func() {
 			ui.Column().Style(headerStyle).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.End), s.Gap(12)).Children(func() {
 					ui.Column().Style(s.Gap(2)).Children(func() {
 						ui.Text("sbom-impact").Style(s.FontSize(18), s.FontWeight(s.Bold))
-						ui.Text("基于 SBOM 的多项目依赖漏洞影响面分析").Style(mutedStyle)
-						ui.Show(func() bool { return a.autoStatus.Get() != "" }, func() {
-							ui.Text(a.autoStatus).Style(mutedStyle)
+						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+							ui.Text("基于 SBOM 的多项目依赖漏洞影响面分析").Style(mutedStyle)
+							ui.Show(func() bool { return a.autoStatus.Get() != "" }, func() {
+								ui.Text("·").Style(mutedStyle)
+								ui.Text(a.autoStatus).Style(mutedStyle)
+							})
 						})
 					})
 					ui.Spacer()
@@ -101,10 +110,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) { a.reloadProjects() })
 		ui.Watch(func() string { return a.formPath.Get() }, func(next, _ string) { a.detectPath(next) })
 
-		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Text("项目").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-			ui.Text("接入本地项目，扫描依赖生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
-		})
+		paneHeading("项目", "接入本地项目，扫描依赖生成 SBOM 并匹配本地漏洞库。")
 
 		ui.Show(func() bool { return a.indexReadyCount.Get() == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
@@ -161,24 +167,23 @@ func (a *App) projectsPane(c *ui.Context) {
 			ui.Text(a.projectsError).Style(s.TextColor(s.Palette.Danger))
 		})
 
-		ui.Show(func() bool { return len(a.projects.Get()) > 0 }, func() {
-			a.batchBar(c)
-		})
-
 		ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
 				ui.Text("在上方填写本地项目路径并选择生态，添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
 			})
 		}, func() {
-			ui.List(a.projects,
-				func(p store.ProjectSummary) int64 { return p.ID },
-				func(p store.ProjectSummary, _ ui.ListRow) { a.projectCard(p, c) },
-			).
-				Style(s.Grow(1), s.MinHeight(0)).
-				RowStyle(s.Of(s.Padding(0, 0, 12, 0))).
-				EstimatedRowHeight(190).
-				Label("项目列表")
+			ui.Column().Style(listCard).Children(func() {
+				a.batchBar(c)
+				ui.List(a.projects,
+					func(p store.ProjectSummary) int64 { return p.ID },
+					func(p store.ProjectSummary, _ ui.ListRow) { a.projectCard(p, c) },
+				).
+					Style(s.Grow(1), s.MinHeight(0)).
+					RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
+					EstimatedRowHeight(98).
+					Label("项目列表")
+			})
 		})
 	})
 }
@@ -187,9 +192,11 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 	ui.Column().Style(cardStyle).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			a.projectSelectButton(p)
-			ui.Text(p.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold))
+			ui.Text(p.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Badge(p.Ecosystem)
-			ui.Spacer()
+			ui.Text(shortenMiddle(p.Path, 48)).
+				Style(pathText, s.Grow(1), s.SingleLine(true)).
+				Tooltip(p.Path)
 			ui.PrimaryButton(func() string {
 				if a.scanning.Get()[p.ID] {
 					return "扫描中…"
@@ -208,21 +215,20 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 				ui.Button("删除").Label("删除 " + p.Name).Disabled(func() bool { return a.batchScanning.Get() }).OnClick(func() { a.confirmDelete.Set(p.ID) })
 			})
 		})
-		projectPathBox(p.Path)
-		ui.Row().Style(s.Gap(28), s.Wrap(true)).Children(func() {
-			statBlock("最近扫描", lastScanText(p.LastScanAt), nil)
+		ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			inlineStat("最近扫描", lastScanText(p.LastScanAt), nil)
 			statusColorValue := statusColor(p.LastStatus)
-			statBlock("状态", statusLabel(p.LastStatus), &statusColorValue)
-			statBlock("组件数", strconv.Itoa(p.ComponentCount), nil)
+			inlineStat("状态", statusLabel(p.LastStatus), &statusColorValue)
+			inlineStat("组件数", strconv.Itoa(p.ComponentCount), nil)
 			if p.VulnCount > 0 {
 				danger := s.Palette.Danger
-				statBlock("漏洞数", strconv.Itoa(p.VulnCount), &danger)
+				inlineStat("漏洞数", strconv.Itoa(p.VulnCount), &danger)
 			} else {
-				statBlock("漏洞数", strconv.Itoa(p.VulnCount), nil)
+				inlineStat("漏洞数", strconv.Itoa(p.VulnCount), nil)
 			}
-		})
-		ui.Show(func() bool { return a.scanMessages.Get()[p.ID] != "" }, func() {
-			ui.Text(func() string { return a.scanMessages.Get()[p.ID] }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Show(func() bool { return a.scanMessages.Get()[p.ID] != "" }, func() {
+				ui.Text(func() string { return a.scanMessages.Get()[p.ID] }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
 		})
 		ui.Show(func() bool { return a.confirmDelete.Get() == p.ID }, func() {
 			ui.Text("删除后该项目的全部快照与漏洞命中会一并移除，无法恢复。").Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
@@ -230,13 +236,13 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 	})
 }
 
-func statBlock(label, value string, color *s.Color) {
-	ui.Column().Style(s.Gap(2)).Children(func() {
+func inlineStat(label, value string, color *s.Color) {
+	ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
 		ui.Text(label).Style(fieldStyle)
 		if color == nil {
-			ui.Text(value)
+			ui.Text(value).Style(s.FontSize(12))
 		} else {
-			ui.Text(value).Style(s.TextColor(*color))
+			ui.Text(value).Style(s.FontSize(12), s.TextColor(*color))
 		}
 	})
 }
@@ -284,10 +290,7 @@ func (a *App) reportPane(c *ui.Context) {
 			cancelPending()
 		})
 
-		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Text("影响面报告").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-			ui.Text("汇总各项目最新快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。").Style(mutedStyle)
-		})
+		paneHeading("影响面报告", "汇总各项目最新快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。")
 
 		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
 			summaryCard("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最新快照中有漏洞命中的项目")
@@ -339,8 +342,8 @@ func (a *App) reportPane(c *ui.Context) {
 				func(item report.Item, _ ui.ListRow) { a.vulnCard(item) },
 			).
 				Style(s.Grow(1), s.MinHeight(0)).
-				RowStyle(s.Of(s.Padding(0, 0, 10, 0))).
-				EstimatedRowHeight(160).
+				RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
+				EstimatedRowHeight(112).
 				Label("漏洞列表")
 		})
 	})
@@ -349,7 +352,7 @@ func (a *App) reportPane(c *ui.Context) {
 func summaryCard(label string, value func() string, hint string) {
 	ui.Column().Style(statCard).Children(func() {
 		ui.Text(label).Style(fieldStyle)
-		ui.Text(value).Style(s.FontSize(22), s.FontWeight(s.Bold))
+		ui.Text(value).Style(s.FontSize(20), s.FontWeight(s.Bold))
 		ui.Text(hint).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 	})
 }
@@ -370,17 +373,17 @@ func (a *App) vulnCard(item report.Item) {
 				return "详情"
 			}).OnClick(func() { a.toggleExpanded(item.OsvID) })
 		})
-		ui.Text(fmt.Sprintf("受影响（%d）", len(item.Affected))).Style(mutedStyle)
-		ui.Row().Style(s.Gap(14), s.Wrap(true)).Children(func() {
+		ui.Row().Style(s.Gap(12), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			ui.Text(fmt.Sprintf("受影响（%d）", len(item.Affected))).Style(mutedStyle)
 			for _, aff := range item.Affected {
 				ui.Text(fmt.Sprintf("%s · %s %s", aff.ProjectName, aff.Component, aff.Version)).Style(s.FontSize(12))
 			}
+			if item.OsvURL != nil && *item.OsvURL != "" {
+				ui.Link(shortenMiddle(*item.OsvURL, 56), *item.OsvURL).Style(s.FontSize(12)).Tooltip(*item.OsvURL)
+			} else {
+				ui.Text("暂无漏洞详情链接").Style(mutedStyle)
+			}
 		})
-		if item.OsvURL != nil && *item.OsvURL != "" {
-			ui.Link(*item.OsvURL, *item.OsvURL).Style(s.FontSize(12))
-		} else {
-			ui.Text("暂无漏洞详情链接").Style(mutedStyle)
-		}
 		ui.Show(expanded, func() {
 			detail, err := report.VulnDetail(a.st, item.OsvID)
 			if err != nil {
@@ -432,11 +435,16 @@ func (a *App) snapshotsPane() {
 		ui.Watch(func() string { return a.snapProject.Get() }, func(_, _ string) {
 			a.reloadSnapshots()
 		})
-		ui.Row().Style(s.Gap(12), s.Align(s.End), s.Wrap(true)).Children(func() {
-			field("项目", func() {
-				ui.SelectNamed(a.snapProject, a.projectIDOptions, a.projectNameByID).Label("快照项目")
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.End), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(280), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text("快照历史").Style(s.FontSize(16), s.FontWeight(s.Semibold))
+				ui.Text("每次扫描追加一条快照，保留历史用于对比新增与已修复漏洞。").Style(mutedStyle)
 			})
-			ui.Button("刷新").OnClick(a.reloadSnapshots)
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text("项目").Style(fieldStyle)
+				ui.SelectNamed(a.snapProject, a.projectIDOptions, a.projectNameByID).Label("快照项目")
+				ui.Button("刷新").OnClick(a.reloadSnapshots)
+			})
 		})
 
 		ui.Show(func() bool { return a.snapProject.Get() != "" && a.snapMissing.Get() }, func() {
@@ -446,15 +454,15 @@ func (a *App) snapshotsPane() {
 			})
 		}, func() {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.snapProjectName() }).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+				ui.Text(func() string { return a.snapProjectName() }).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 				ui.Show(func() bool { return a.snapProjectEcosystem() != "" }, func() {
 					ui.Badge(func() string { return a.snapProjectEcosystem() })
 				})
-			})
-			ui.Show(func() bool { return a.snapProjectPath() != "" }, func() {
-				ui.Text(func() string { return shortenMiddle(a.snapProjectPath(), 110) }).
-					Style(pathText, s.SingleLine(true)).
-					Tooltip(func() string { return a.snapProjectPath() })
+				ui.Show(func() bool { return a.snapProjectPath() != "" }, func() {
+					ui.Text(func() string { return shortenMiddle(a.snapProjectPath(), 90) }).
+						Style(pathText, s.Grow(1), s.SingleLine(true)).
+						Tooltip(func() string { return a.snapProjectPath() })
+				})
 			})
 			ui.Show(func() bool { return a.snapError.Get() != "" }, func() {
 				ui.Text(a.snapError).Style(s.TextColor(s.Palette.Danger))
@@ -487,21 +495,13 @@ func (a *App) snapshotsPane() {
 							func(sn store.SnapshotSummary, _ ui.ListRow) { a.snapshotRow(sn) },
 						).
 							Style(s.Grow(1), s.MinHeight(0)).
-							RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
-							EstimatedRowHeight(30).
+							RowStyle(s.Of(s.Padding(0, 0, 4, 0))).
+							EstimatedRowHeight(28).
 							Label("快照列表")
 					})
 				})
 			})
 		})
-	})
-}
-
-func projectPathBox(path string) {
-	ui.Box().Style(pathBoxStyle).Children(func() {
-		ui.Text(shortenMiddle(path, 96)).
-			Style(pathText, s.SingleLine(true)).
-			Tooltip(path)
 	})
 }
 

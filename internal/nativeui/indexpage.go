@@ -149,42 +149,47 @@ func (a *App) indexPane(c *ui.Context) {
 		}
 	})
 	ui.Column().Style(paneStyle).Children(func() {
-		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Text("漏洞库").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-			ui.Text("每个内置生态一个本地 OSV SQLite 文件；首次全量下载 16 个生态约 320 MB，之后默认增量更新，不提供勾选启用。").Style(mutedStyle)
-		})
-
-		ui.Column().Style(cardStyle).Children(func() {
-			ui.Row().Style(s.Gap(10), s.Wrap(true), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.End), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(320), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text("漏洞库").Style(s.FontSize(16), s.FontWeight(s.Semibold))
+				ui.Text("每个内置生态一个本地 OSV SQLite 文件；首次全量下载 16 个生态约 320 MB，之后默认增量更新，不提供勾选启用。").Style(mutedStyle)
+			})
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.PrimaryButton("一键更新").Disabled(func() bool { return a.indexBusy.Get() }).OnClick(func() {
 					a.startIndexUpdate(c)
 				})
 				ui.Button("刷新状态").Disabled(func() bool { return a.indexBusy.Get() }).OnClick(func() {
 					a.reloadIndex()
 				})
-				ui.Show(func() bool { return a.indexProgress.Get() != "" }, func() {
-					ui.Text(a.indexProgress).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				})
-			})
-			ui.Show(func() bool { return a.indexError.Get() != "" }, func() {
-				ui.Text(a.indexError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
-			})
-			ui.Show(func() bool { return a.indexBusy.Get() }, func() {
-				ui.Text("任务进行中，按钮已禁用；完成后会自动刷新状态。").Style(mutedStyle)
 			})
 		})
 
 		ui.Column().Style(listCard).Children(func() {
+			ui.Show(func() bool { return a.indexProgress.Get() != "" || a.indexError.Get() != "" || a.indexBusy.Get() }, func() {
+				ui.Column().Style(s.Gap(4)).Children(func() {
+					ui.Show(func() bool { return a.indexProgress.Get() != "" }, func() {
+						ui.Text(a.indexProgress).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					})
+					ui.Show(func() bool { return a.indexError.Get() != "" }, func() {
+						ui.Text(a.indexError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+					})
+					ui.Show(func() bool { return a.indexBusy.Get() }, func() {
+						ui.Text("任务进行中，按钮已禁用；完成后会自动刷新状态。").Style(mutedStyle)
+					})
+				})
+			})
 			ui.Row().Style(tableHeadRow).Children(func() {
-				ui.Text("生态").Style(s.Width(130), mutedStyle)
-				ui.Text("OSV 名称").Style(s.Width(130), mutedStyle)
-				ui.Text("状态").Style(s.Width(70), mutedStyle)
-				ui.Text("记录数").Style(s.Width(80), mutedStyle)
-				ui.Text("文件大小").Style(s.Width(90), mutedStyle)
-				ui.Text("操作").Style(s.Grow(1), mutedStyle)
+				ui.Text("生态").Style(s.Width(200), mutedStyle)
+				ui.Text("OSV 名称").Style(s.Width(200), mutedStyle)
+				ui.Text("状态").Style(s.Width(110), mutedStyle)
+				ui.Text("记录数").Style(s.Width(150), mutedStyle)
+				ui.Text("文件大小").Style(s.Width(150), mutedStyle)
+				ui.Row().Style(s.Grow(1)).Children(func() {
+					ui.Text("操作").Style(mutedStyle)
+				})
 			})
 			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Gap(6)).Children(func() {
+				ui.Column().Style(s.Gap(4)).Children(func() {
 					ui.For(a.indexRows, func(row IndexRow) string { return row.ID }, func(row IndexRow) {
 						a.indexRow(row, c)
 					})
@@ -202,12 +207,18 @@ func (a *App) indexRow(row IndexRow, c *ui.Context) {
 		sizeText = fmt.Sprintf("%.1f MB", float64(row.Size)/(1024*1024))
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(row.ID).Style(s.Width(130), s.FontWeight(s.Semibold), s.FontSize(13))
-		ui.Text(row.OSVName).Style(s.Width(130), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.Box().Style(s.Width(70)).Children(func() { ui.Badge(row.Status) })
-		ui.Text(recordsText).Style(s.Width(80), s.FontSize(12))
-		ui.Text(sizeText).Style(s.Width(90), s.FontSize(12))
-		ui.Row().Style(s.Grow(1), s.Gap(6)).Children(func() {
+		ui.Text(row.ID).Style(s.Width(200), s.FontWeight(s.Semibold), s.FontSize(13))
+		ui.Text(row.OSVName).Style(s.Width(200), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Box().Style(s.Width(110)).Children(func() {
+			if row.Ready {
+				ui.Badge(row.Status).Style(s.Background(s.Palette.Background), s.TextColor(s.Palette.Success))
+			} else {
+				ui.Badge(row.Status).Style(s.Background(s.Palette.Background), s.TextColor(s.Palette.TextMuted))
+			}
+		})
+		ui.Text(recordsText).Style(s.Width(150), s.FontSize(12))
+		ui.Text(sizeText).Style(s.Width(150), s.FontSize(12))
+		ui.Row().Style(s.Grow(1), s.Align(s.Center)).Children(func() {
 			ui.Button("更新 " + row.ID).
 				Disabled(func() bool { return a.indexBusy.Get() }).
 				OnClick(func() { a.startIndexUpdateOne(row.ID, c) })
