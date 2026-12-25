@@ -66,7 +66,7 @@ flowchart LR
 | sbom | `internal/sbom/sbom.go` | 调用注册表生态组件的 `Parse` 并转换为 CycloneDX components |
 | osv | `internal/osv/osv.go` | 读取该生态本地 OSV SQLite 文件 `vulns` 表，按生态与包名查询，按版本范围判断是否命中；withdrawn 记录无 `vulns` 行，不参与匹配 |
 | osv schema | `internal/osv/index.go` | 单文件 schema（`meta` + `records` + `vulns`，`format_version=3`，不存原始 JSON）与 OSV 记录到索引行的转换 |
-| osv fetch/update | `internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全校验、不落盘解压）；把 `modified_id.csv` 插入临时表 `incoming`，与 `records` 做集合同构对比；流式轻量增量、7 天全量 diff、`--force` 全量单事务写入 |
+| osv fetch/update | `internal/osv/fetch.go`、`update.go` | 下载 all.zip（安全校验、不落盘解压）；`modified_id.csv` 带 `ETag` / `Last-Modified` 条件请求（304 直接跳过），变更时插入临时表 `incoming` 与 `records` 做集合同构对比；流式轻量增量、7 天全量 diff、`--force` 全量单事务写入 |
 | severity | `internal/osv/severity.go` | 从 `database_specific.severity` 或 CVSS 向量得出严重级别 |
 | report | `internal/report/report.go` | 按项目、组件、漏洞三级聚合，统计严重级别，给出升级建议 |
 
@@ -170,12 +170,12 @@ erDiagram
 
 | 对象 | 结构 | 说明 |
 | --- | --- | --- |
-| `meta` | `key TEXT PRIMARY KEY, value TEXT` | `format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`；水位线由 `MAX(records.modified)` 派生，不存入 meta |
+| `meta` | `key TEXT PRIMARY KEY, value TEXT` | `format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`、`csv_etag`、`csv_last_modified`；水位线由 `MAX(records.modified)` 派生，不存入 meta |
 | `records` | `id TEXT PRIMARY KEY, modified TEXT NOT NULL` | 只做同步状态；与 `modified_id.csv` 同构；withdrawn 记录也写入，但不生成 `vulns` 行；不存原始 JSON |
 | `vulns` | `pkg, osv_id, entry`（主键 `pkg, osv_id`） | `entry` 为紧凑 JSON（`s/sev/u/r/v`）；仅 non-withdrawn 记录生成 |
 | 索引 | `idx_vulns_osv_id ON vulns(osv_id)` | 增量/全量 diff 按 osv_id 删旧行插新行 |
 
-同步策略：首次或 `--force` 下载完整 CSV 与 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta`，随后 `VACUUM` 并原子替换文件。之后每次将 `modified_id.csv` 行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。本地不保留原始 JSON，schema 变更需重建时用 `index update --force` 重新下载；旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
+同步策略：首次或 `--force` 下载完整 CSV 与 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta`（含 CSV 的 `ETag` / `Last-Modified`），随后 `VACUUM` 并原子替换文件。之后每次请求 `modified_id.csv` 都带 `If-None-Match` / `If-Modified-Since`，内容未变时服务器返回 304，直接跳过正文与后续流程；200 时将行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应，成功后保存新校验值；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。本地不保留原始 JSON，schema 变更需重建时用 `index update --force` 重新下载；旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
 
 ## 4. 核心服务接口设计
 
@@ -248,7 +248,7 @@ type ScanResult struct {
 4. 同一路径重复添加返回 409，不重复建项目。
 5. 每个生态只维护一个 OSV SQLite 文件（`records + vulns + meta`），匹配直接读 `vulns`，缺文件时返回空并提示先更新漏洞库。
 6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值与文件名不变。
-7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
+7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`modified_id.csv` 以 `ETag` / `Last-Modified` 做条件请求，未变时 304 跳过正文；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
 8. 常驻自动化在进程内以单 goroutine 运行，不另起进程、不做系统服务；去重靠指纹：`snapshots.source_hash`（锁文件内容 sha256）与 `osv_stamp`（`MAX(records.modified)|COUNT(*)`）都没变就不写新快照；手动「扫描」始终追加新快照；自动 OSV 更新只针对已有本地数据库的生态，不自动首次下载；手动更新与自动更新共用同一把互斥锁（`App.indexMu`）；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新（监视与重扫照常）。
 9. 生产路径解析不嗅探开发标记：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd；开发时构建产物就建在仓库根，发布时 exe 拷到哪数据就落在哪；日志写 `data/logs/app.log`；配置放 `data/config.json` 并允许环境变量覆盖；窗口关闭时托盘可用则隐藏到托盘保持常驻服务运行，托盘不可用则随窗口退出；界面主题（暖纸/青夜）只影响原生 UI token，不改变业务数据。
 10. MAL 恶意包与 CVE/GHSA 一同接入但不混入严重级别量表：按 `MAL-` 前缀识别，匹配和报告统一记为 `malicious`（旧快照里的 `unknown` 在报告层归一化，无需重建库），排在严重之前；无修复版本时界面显示「无修复版本（建议移除）」。

@@ -40,7 +40,7 @@
 答：OSSF Malicious Packages 的恶意包报告以 `MAL-*` 的 ID 混在各生态 OSV feed 里（`affected.package.ecosystem` 仍是 npm/PyPI 等），不是单独生态。本项目把它和 CVE/GHSA 一同接入了：匹配时按 `MAL-` 前缀识别并归为 `malicious` 分类（不冒充 CVSS 等级），报告里排在所有严重级别之前、用红色「恶意」徽标（与严重 / 高危 / 中危 / 低危 / 未知同为两字对齐），无修复版本时提示「无修复版本（建议移除）」，筛选下拉也有「恶意 (malicious)」。本地 npm 库 234,858 条 `vulns` 行中有 226,061 条是 MAL；演示的 4 个项目恰好没有 MAL 命中。
 
 **问：OSV 数据怎么更新？为什么一个生态一个文件？**
-答：每个生态一个 `format_version=3` 的 SQLite 单文件：`meta(key,value)`、`records(id, modified)`（同步台账，与 `modified_id.csv` 同构）、`vulns(pkg, osv_id, entry)`（按包聚合的紧凑漏洞行，不存原始 JSON、不压缩）。首次 / `--force` 下载 `all.zip` 在单事务写入并 `VACUUM` 原子替换；之后把 CSV 读入临时表 `incoming` 做集合差：轻量增量流式读到水位线 `MAX(records.modified)` 停，满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除）；withdrawn 记录只写 `records` 不进 `vulns`、不参与匹配。单个文件对用户只有「就绪 / 未准备」两态。
+答：每个生态一个 `format_version=3` 的 SQLite 单文件：`meta(key,value)`、`records(id, modified)`（同步台账，与 `modified_id.csv` 同构）、`vulns(pkg, osv_id, entry)`（按包聚合的紧凑漏洞行，不存原始 JSON、不压缩）。首次 / `--force` 下载 `all.zip` 在单事务写入并 `VACUUM` 原子替换；之后 `modified_id.csv` 带 `ETag` / `Last-Modified` 条件请求，内容没变时 304 直接跳过；需要同步时把 CSV 读入临时表 `incoming` 做集合差：轻量增量流式读到水位线 `MAX(records.modified)` 停，满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除）；withdrawn 记录只写 `records` 不进 `vulns`、不参与匹配。单个文件对用户只有「就绪 / 未准备」两态。
 
 **问：16 个生态解析准确吗？边界在哪？**
 答：规则集中在 `internal/ecosystem` 注册表，每个生态一个组件（ID / OSVName / Lockfiles / Normalize / Compare / Parse / Purl）。npm 读 `package-lock.json` 与 `pnpm-lock.yaml`，PyPI 只接受精确固定版本（`==`），Maven 只解析 pom.xml 直接依赖（parent / dependencyManagement 尽力解析，不展开传递依赖与 BOM import），Go 读 `go.mod` require（不执行 replace），crates.io 读 `Cargo.lock`，其他同理（见 README 表）。解析失败不崩：写一条 `status=failed` 的快照并保留可读原因，例如 OptioBackend 的「requirements.txt 中没有 name==version 精确固定的依赖」。各生态版本比较器不同：semver、PEP 440、Maven ComparableVersion、RubyGems、NuGet、CRAN… 都有测试覆盖。

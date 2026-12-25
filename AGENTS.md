@@ -39,7 +39,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 数据准备与同步：
 
-- `sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff] [--data-dir dir]`：默认轻量增量（流式读 modified_id.csv，到 `MAX(records.modified)` 水位线停）；首次/`--force` 走 all.zip 全量单事务；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
+- `sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff] [--data-dir dir]`：默认轻量增量（流式读 modified_id.csv，到 `MAX(records.modified)` 水位线停；带 `csv_etag` / `csv_last_modified` 条件请求，304 直接跳过）；首次/`--force` 走 all.zip 全量单事务；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
 - `sbom-impact.exe index list [--data-dir dir]`：表格列出各生态状态（就绪/未准备）、记录数、条目数、文件大小
 - `OSV_DATA_DIR` 环境变量或 `--data-dir` 指定数据目录，默认 `data/osv`
 - exe 按 Windows GUI 子系统构建；PowerShell 对 GUI 子系统程序默认不等待，命令行中请把输出接到管道（如 `... | Out-String`），这样能等待并拿到 `$LASTEXITCODE`
@@ -67,10 +67,10 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
   - `snapshots`：id, project_id, scanned_at, status（success / failed）, component_count, components_json, error, source_hash（锁文件内容 sha256）, osv_stamp（`MAX(records.modified)|COUNT(*)`）
   - `vulnerability_hits`：id, snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url
 - OSV 数据 schema（`data/osv/<id>.sqlite`，`format_version=3`）：`meta(key,value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)`、索引 `idx_vulns_osv_id`
-  - `meta`：`format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`（水位线由 `MAX(records.modified)` 派生，不存入 meta）
+  - `meta`：`format_version`、`ecosystem`、`osv_ecosystem`、`record_count`、`entry_count`、`package_count`、`built_at`、`full_diff_at`、`csv_etag`、`csv_last_modified`（水位线由 `MAX(records.modified)` 派生，不存入 meta）
   - `records` 只做同步状态（id + modified），不存原始 JSON；withdrawn 记录仍写入 `records`，但不生成 `vulns` 行、不参与匹配；将来 schema 变更重建靠 `index update --force` 重下，旧 v2 文件按版本不匹配当作未准备并触发全量重建
   - `vulns.entry` 紧凑 JSON：`s/sev/u/r/v`
-  - CSV 同步：`modified_id.csv` 先插入临时表 `incoming(id, modified)`，再与 `records` 做集合差（轻量只读水位线以上，完整 diff 额外删除远端已无的 ID）
+  - CSV 同步：请求带 `If-None-Match` / `If-Modified-Since`，304 直接返回未变更；200 时把 `modified_id.csv` 先插入临时表 `incoming(id, modified)`，再与 `records` 做集合差（轻量只读水位线以上，完整 diff 额外删除远端已无的 ID），成功后保存新的 `ETag` / `Last-Modified`
 - 现有兼容值：`npm` / `pypi` 的 projects.ecosystem 存储值、数据文件名 `npm.sqlite` / `pypi.sqlite` 不变
 - 核心服务接口（`internal/service`）：`CreateProject(st, CreateInput{Name, Path, Ecosystem}) (store.Project, error)`；`ScanProject(st, projectID) (ScanResult, error)`，`ScanResult` 含 `SnapshotID / Status / ComponentCount / VulnCount / Error / Warning`
 - 报告与数据访问：`report.ImpactReport(st, Filters{ProjectID, Severity, OsvID, Component}) (Impact, error)`、`report.VulnDetail(st, osvID) (*Item, error)`；`store` 提供 `ListProjects`、`GetProject`、`DeleteProject`、`ListSnapshots`、`ListAllSnapshots`

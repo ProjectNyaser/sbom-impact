@@ -27,6 +27,10 @@ const OSVStorageBase = "https://storage.googleapis.com/osv-vulnerabilities"
 const (
 	// FullDiffKey stores when the last complete manifest diff/full rebuild ran.
 	FullDiffKey = "full_diff_at"
+	// CSVETagKey / CSVLastModifiedKey cache the feed validators returned with
+	// modified_id.csv, so an unchanged feed can answer 304 like an RSS reader.
+	CSVETagKey         = "csv_etag"
+	CSVLastModifiedKey = "csv_last_modified"
 	// FullDiffInterval is the periodic fallback interval for a full CSV diff.
 	FullDiffInterval = 7 * 24 * time.Hour
 )
@@ -172,26 +176,48 @@ func parseCSVTime(text string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid timestamp %q", text)
 }
 
+type csvStreamResult struct {
+	NotModified  bool
+	ETag         string
+	LastModified string
+}
+
 // streamModifiedCSV opens modified_id.csv and invokes handle for each valid
 // line until handle returns stop=true; the body is then closed immediately so
 // the caller never downloads the whole file when only the head is needed.
-func streamModifiedCSV(ecosystemID, baseURL string, client *http.Client, handle func(modifiedEntry) (stop bool, err error)) error {
+// Like an RSS reader it sends If-None-Match / If-Modified-Since from the last
+// successful fetch and treats 304 as "nothing new".
+func streamModifiedCSV(ecosystemID, baseURL string, client *http.Client, etag, lastModified string, handle func(modifiedEntry) (stop bool, err error)) (csvStreamResult, error) {
 	target, err := modifiedCSVURL(ecosystemID, baseURL)
 	if err != nil {
-		return err
+		return csvStreamResult{}, err
 	}
 	req, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
-		return err
+		return csvStreamResult{}, err
 	}
 	req.Header.Set("User-Agent", "sbom-impact")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if lastModified != "" {
+		req.Header.Set("If-Modified-Since", lastModified)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetch modified_id.csv for %s: %w", ecosystemID, err)
+		return csvStreamResult{}, fmt.Errorf("fetch modified_id.csv for %s: %w", ecosystemID, err)
 	}
 	defer resp.Body.Close()
+	res := csvStreamResult{
+		ETag:         strings.TrimSpace(resp.Header.Get("ETag")),
+		LastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		res.NotModified = true
+		return res, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch modified_id.csv for %s: HTTP %d", ecosystemID, resp.StatusCode)
+		return res, fmt.Errorf("fetch modified_id.csv for %s: HTTP %d", ecosystemID, resp.StatusCode)
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -202,21 +228,36 @@ func streamModifiedCSV(ecosystemID, baseURL string, client *http.Client, handle 
 		}
 		stop, err := handle(entry)
 		if err != nil {
-			return err
+			return res, err
 		}
 		if stop {
 			break
 		}
 	}
-	return scanner.Err()
+	return res, scanner.Err()
+}
+
+func saveCSVValidators(db *sql.DB, res csvStreamResult) error {
+	for key, value := range map[string]string{
+		CSVETagKey:         res.ETag,
+		CSVLastModifiedKey: res.LastModified,
+	} {
+		if value == "" {
+			continue
+		}
+		if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fetchCompleteCSV downloads the entire modified_id.csv and returns unique IDs
 // in file order plus id -> modified map (first/newest occurrence wins).
-func fetchCompleteCSV(ecosystemID, baseURL string, client *http.Client) ([]modifiedEntry, map[string]string, error) {
+func fetchCompleteCSV(ecosystemID, baseURL string, client *http.Client) ([]modifiedEntry, map[string]string, csvStreamResult, error) {
 	entries := make([]modifiedEntry, 0)
 	remote := map[string]string{}
-	err := streamModifiedCSV(ecosystemID, baseURL, client, func(entry modifiedEntry) (bool, error) {
+	res, err := streamModifiedCSV(ecosystemID, baseURL, client, "", "", func(entry modifiedEntry) (bool, error) {
 		if _, seen := remote[entry.id]; seen {
 			return false, nil
 		}
@@ -225,9 +266,9 @@ func fetchCompleteCSV(ecosystemID, baseURL string, client *http.Client) ([]modif
 		return false, nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, res, err
 	}
-	return entries, remote, nil
+	return entries, remote, res, nil
 }
 
 func fetchRecord(ecosystemID, id, baseURL string, client *http.Client) ([]byte, map[string]any, error) {
@@ -349,7 +390,7 @@ func fullDiffDue(dataPath string, now time.Time) bool {
 
 func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
 	eco := ecosystem.Get(ecosystemID)
-	_, remote, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
+	_, remote, csvRes, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -389,7 +430,7 @@ func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer,
 	}
 
 	buildMeta := func(records, entryCount, packages int) [][2]string {
-		return [][2]string{
+		meta := [][2]string{
 			{"format_version", IndexFormatVersion},
 			{"ecosystem", ecosystemID},
 			{"osv_ecosystem", eco.OSVName()},
@@ -399,6 +440,13 @@ func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer,
 			{"package_count", strconv.Itoa(packages)},
 			{FullDiffKey, now.UTC().Format(time.RFC3339)},
 		}
+		if csvRes.ETag != "" {
+			meta = append(meta, [2]string{CSVETagKey, csvRes.ETag})
+		}
+		if csvRes.LastModified != "" {
+			meta = append(meta, [2]string{CSVLastModifiedKey, csvRes.LastModified})
+		}
+		return meta
 	}
 	records, _, _, files, err := importAllZip(db, ecosystemID, zipPath, remote, buildMeta)
 	if err != nil {
@@ -550,7 +598,7 @@ func syncFromCSV(ecosystemID, dataPath string, fullDiff bool, opts UpdateOptions
 		}
 		hasWM = true
 	}
-	err = streamModifiedCSV(ecosystemID, opts.BaseURL, client, func(entry modifiedEntry) (bool, error) {
+	streamRes, err := streamModifiedCSV(ecosystemID, opts.BaseURL, client, readMeta(dataPath, CSVETagKey), readMeta(dataPath, CSVLastModifiedKey), func(entry modifiedEntry) (bool, error) {
 		if hasWM && entry.when.Before(wmTime) {
 			return true, nil
 		}
@@ -562,6 +610,24 @@ func syncFromCSV(ecosystemID, dataPath string, fullDiff bool, opts UpdateOptions
 	insertStmt.Close()
 	if err != nil {
 		return UpdateResult{}, err
+	}
+	mode := "incremental"
+	if fullDiff {
+		mode = "full_diff"
+	}
+	if streamRes.NotModified {
+		if fullDiff {
+			if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, now.UTC().Format(time.RFC3339)); err != nil {
+				return UpdateResult{}, err
+			}
+		}
+		var records int
+		if err := db.QueryRow("SELECT COUNT(*) FROM records").Scan(&records); err != nil {
+			return UpdateResult{}, err
+		}
+		res := UpdateResult{Mode: mode, Records: records, Seconds: roundSeconds(time.Since(started))}
+		fmt.Fprintf(out, "[%s] %s: not modified (HTTP 304) in %.1fs\n", ecosystemID, mode, res.Seconds)
+		return res, nil
 	}
 
 	type changedEntry struct {
@@ -617,15 +683,14 @@ func syncFromCSV(ecosystemID, dataPath string, fullDiff bool, opts UpdateOptions
 		rrows.Close()
 	}
 
-	mode := "incremental"
-	if fullDiff {
-		mode = "full_diff"
-	}
 	if len(changed) == 0 && len(removedIDs) == 0 {
 		if fullDiff {
 			if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", FullDiffKey, now.UTC().Format(time.RFC3339)); err != nil {
 				return UpdateResult{}, err
 			}
+		}
+		if err := saveCSVValidators(db, streamRes); err != nil {
+			return UpdateResult{}, err
 		}
 		records, _ := recordCount(dataPath)
 		res := UpdateResult{Mode: mode, Records: records, Seconds: roundSeconds(time.Since(started))}
@@ -650,6 +715,9 @@ func syncFromCSV(ecosystemID, dataPath string, fullDiff bool, opts UpdateOptions
 
 	added, updated, removed, records, err := applyChanges(db, ecosystemID, downloaded, removedIDs, fullDiff, now)
 	if err != nil {
+		return UpdateResult{}, err
+	}
+	if err := saveCSVValidators(db, streamRes); err != nil {
 		return UpdateResult{}, err
 	}
 	res := UpdateResult{Mode: mode, Added: added, Updated: updated, Removed: removed, Records: records, Seconds: roundSeconds(time.Since(started))}

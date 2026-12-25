@@ -66,10 +66,13 @@ func makeZipBytes(t *testing.T, files map[string]string) []byte {
 type updateServerState struct {
 	mu             sync.Mutex
 	csv            string
+	etag           string
 	records        map[string][]byte
 	allZip         []byte
 	allHits        int
 	recordRequests map[string]int
+	csvHits        int
+	lastIfNoneTag  string
 }
 
 func (s *updateServerState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +80,15 @@ func (s *updateServerState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/modified_id.csv"):
+		s.csvHits++
+		s.lastIfNoneTag = r.Header.Get("If-None-Match")
+		if s.etag != "" {
+			w.Header().Set("ETag", s.etag)
+			if r.Header.Get("If-None-Match") == s.etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		_, _ = w.Write([]byte(s.csv))
 	case strings.HasSuffix(r.URL.Path, "/all.zip"):
 		s.allHits++
@@ -104,6 +116,20 @@ func (s *updateServerState) set(records map[string][]byte, csv string) {
 	defer s.mu.Unlock()
 	s.records = records
 	s.csv = csv
+}
+
+func (s *updateServerState) setFeed(records map[string][]byte, csv, etag string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = records
+	s.csv = csv
+	s.etag = etag
+}
+
+func (s *updateServerState) csvStats() (hits int, ifNoneMatch string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.csvHits, s.lastIfNoneTag
 }
 
 func (s *updateServerState) allCount() int {
@@ -226,6 +252,71 @@ func TestUpdateFullWritesRecordsVulnsMetaAndStoresWithdrawn(t *testing.T) {
 	db.Close()
 	if hits, err := MatchComponents([]sbom.Component{{Name: "org.example:demo", Version: "1.5", Ecosystem: "maven"}}); err != nil || len(hits) != 1 || hits[0].OsvID != "GHSA-live" {
 		t.Fatalf("hits=%+v err=%v", hits, err)
+	}
+}
+
+func TestUpdateConditionalFeedReturns304(t *testing.T) {
+	a := mavenRecordJSON(t, "GHSA-a", "2.0", "")
+	allZip := makeZipBytes(t, map[string]string{"GHSA-a.json": string(a)})
+	state := &updateServerState{
+		csv:     "2026-01-02T00:00:00Z,GHSA-a\n",
+		etag:    `"v1"`,
+		records: map[string][]byte{"GHSA-a": a},
+		allZip:  allZip,
+	}
+	server := httptest.NewServer(state)
+	defer server.Close()
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	out := &bytes.Buffer{}
+	opts := UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: out}
+	full, err := UpdateEcosystem("maven", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Mode != "full" || full.Records != 1 {
+		t.Fatalf("full result: %+v", full)
+	}
+	if got := readMeta(DataPath("maven"), CSVETagKey); got != `"v1"` {
+		t.Fatalf("stored etag = %q, want \"v1\"", got)
+	}
+
+	before, _ := state.csvStats()
+	out.Reset()
+	inc, err := UpdateEcosystem("maven", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inc.Mode != "incremental" || inc.Added != 0 || inc.Updated != 0 || inc.Removed != 0 {
+		t.Fatalf("not-modified result: %+v", inc)
+	}
+	after, sent := state.csvStats()
+	if after != before+1 || sent != `"v1"` {
+		t.Fatalf("conditional headers: hits=%d sent=%q", after-before, sent)
+	}
+	if !strings.Contains(out.String(), "not modified (HTTP 304)") {
+		t.Fatalf("304 output: %s", out.String())
+	}
+	if state.allCount() != 1 {
+		t.Fatalf("304 must not download all.zip; hits=%d", state.allCount())
+	}
+
+	b := mavenRecordJSON(t, "GHSA-b", "3.0", "")
+	state.setFeed(map[string][]byte{"GHSA-b": b}, "2026-01-03T00:00:00Z,GHSA-b\n2026-01-02T00:00:00Z,GHSA-a\n", `"v2"`)
+	out.Reset()
+	upd, err := UpdateEcosystem("maven", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upd.Mode != "incremental" || upd.Added != 1 || upd.Updated != 0 {
+		t.Fatalf("changed feed result: %+v", upd)
+	}
+	if got := readMeta(DataPath("maven"), CSVETagKey); got != `"v2"` {
+		t.Fatalf("updated etag = %q, want \"v2\"", got)
+	}
+	_, sent = state.csvStats()
+	if sent != `"v1"` {
+		t.Fatalf("changed feed request should carry old etag, got %q", sent)
 	}
 }
 
