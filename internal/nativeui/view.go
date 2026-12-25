@@ -118,8 +118,8 @@ func (a *App) View() {
 func (a *App) projectsPane(c *ui.Context) {
 	ui.Column().Style(paneStyle).Children(func() {
 		ui.OnCleanup(a.cancelScans)
-		// Reload on entering the page so scans that finished after a tab switch
-		// show their result.
+		// Reload on entering the page so scans that finished while away show
+		// their result; an in-flight batch also keeps its own progress state.
 		ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) { a.reloadProjects() })
 		ui.Watch(func() string { return a.formPath.Get() }, func(next, _ string) { a.detectPath(next) })
 
@@ -315,11 +315,11 @@ func (a *App) reportPane(c *ui.Context) {
 			cancelPending()
 		})
 
-		paneHeading("影响面报告", "汇总各项目最新快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。")
+		paneHeading("影响面报告", "汇总各项目最近一次成功快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。")
 
 		ui.Column().Style(summaryStrip).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(24), s.Wrap(true), s.Align(s.Start)).Children(func() {
-				summaryMetric("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最新快照中有漏洞命中的项目")
+				summaryMetric("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最近一次成功快照中有漏洞命中的项目")
 				summaryMetric("受影响组件", func() string { return strconv.Itoa(a.reportData.Get().Summary.Components) }, "有漏洞命中的去重组件（项目 + 名称 + 版本）")
 				summaryMetric("漏洞数", func() string { return strconv.Itoa(a.reportData.Get().Summary.Vulnerabilities) }, "按 OSV ID 去重")
 				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(220)).Children(func() {
@@ -417,19 +417,11 @@ func (a *App) vulnCard(item report.Item) {
 			}
 		})
 		ui.Show(expanded, func() {
-			detail, err := report.VulnDetail(a.st, item.OsvID)
-			if err != nil {
-				ui.Text(err.Error()).Style(s.TextColor(s.Palette.Danger))
-				return
-			}
-			if detail == nil {
-				ui.Text("漏洞不存在").Style(mutedStyle)
-				return
-			}
+			detail := item
 			ui.Column().Style(detailStyle).Children(func() {
-				heading := "漏洞详情（全部项目最新快照）"
+				heading := "漏洞详情（全部项目最近一次成功快照）"
 				if osv.IsMaliciousID(detail.OsvID) {
-					heading = "恶意包详情（全部项目最新快照）"
+					heading = "恶意包详情（全部项目最近一次成功快照）"
 				}
 				ui.Text(heading).Style(s.FontWeight(s.Semibold))
 				detailRow("OSV ID", detail.OsvID)
@@ -445,8 +437,23 @@ func (a *App) vulnCard(item report.Item) {
 				})
 				detailRow("摘要", summaryText(detail.Summary))
 				ui.Text(fmt.Sprintf("受影响项目（%d）", len(detail.Affected))).Style(fieldStyle)
+				showAffectedFix := false
 				for _, aff := range detail.Affected {
-					ui.Text(fmt.Sprintf("%s · %s %s", aff.ProjectName, aff.Component, aff.Version)).Style(s.FontSize(12))
+					if !sameFixedVersion(aff.FixedVersion, detail.FixedVersion) {
+						showAffectedFix = true
+						break
+					}
+				}
+				for _, aff := range detail.Affected {
+					line := fmt.Sprintf("%s · %s %s", aff.ProjectName, aff.Component, aff.Version)
+					if showAffectedFix {
+						if aff.FixedVersion != nil && *aff.FixedVersion != "" {
+							line += " · 修复版本 " + *aff.FixedVersion
+						} else {
+							line += " · 无修复版本"
+						}
+					}
+					ui.Text(line).Style(s.FontSize(12))
 				}
 			})
 		})
@@ -458,6 +465,13 @@ func detailRow(label, value string) {
 		ui.Text(label).Style(fieldStyle, s.Width(72))
 		ui.Text(value).Style(s.FontSize(12))
 	})
+}
+
+func sameFixedVersion(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // ---------- snapshot history ----------
@@ -474,7 +488,7 @@ func (a *App) snapshotsPane() {
 			})
 			ui.Row().Style(s.Grow(1), s.MinWidth(240), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text("快照历史").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-				ui.Text("每次扫描追加一条快照，保留历史用于对比新增与已修复漏洞。").Style(mutedStyle)
+				ui.Text("每次扫描追加一条快照，可回看组件数与漏洞命中数的变化。").Style(mutedStyle)
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text("项目").Style(fieldStyle)

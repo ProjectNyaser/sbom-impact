@@ -3,8 +3,11 @@ package nativeui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -165,6 +168,79 @@ func TestNativeIndexPageStatesAndRefresh(t *testing.T) {
 	defer mu.Unlock()
 	if len(calls) != 1 || calls[0] != "cran" {
 		t.Fatalf("update calls = %v", calls)
+	}
+}
+
+func TestNativeIndexUpdateFailureAcrossTabsRefreshesState(t *testing.T) {
+	app := setupNative(t)
+	tt := ui.NewTester(app.View, 1280, 820)
+	if err := tt.Click("漏洞库"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	app.updateFn = func(id string, report func(string)) error {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			// Data changes even though the job reports an error: failure must
+			// still reload index rows and clear the busy flag.
+			if err := os.MkdirAll(paths.DataRoot(), 0o755); err != nil {
+				return err
+			}
+			writeNativeIndex(t, filepath.Join(paths.DataRoot(), id+".sqlite"), id, map[string]map[string]any{
+				"demo": {"s": "test", "sev": "high", "r": []any{[]any{"ECOSYSTEM", []string{"i:0", "f:2.0-1"}}}},
+			})
+			return os.ErrPermission
+		}
+		return nil
+	}
+	if err := tt.Click("更新 cran"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("index update did not start")
+	}
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	close(release)
+	waitFor(t, tt, "failed index update across tabs", func() bool {
+		return !app.indexBusy.Peek() && app.indexError.Peek() != ""
+	})
+	if !strings.Contains(app.indexError.Peek(), "permission denied") {
+		t.Fatalf("index error = %q", app.indexError.Peek())
+	}
+	foundReady := false
+	for _, row := range app.indexRows.Peek() {
+		if row.ID == "cran" {
+			foundReady = row.Ready && row.Records == 1
+		}
+	}
+	if !foundReady {
+		t.Fatalf("index rows not reloaded after failure: %+v", app.indexRows.Peek())
+	}
+
+	if err := tt.Click("漏洞库"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("permission denied") {
+		t.Fatalf("error missing on return to library tab: %q", tt.Texts())
+	}
+	// Buttons are usable again after the failed update.
+	if err := tt.Click("更新 cran"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "retry index update", func() bool { return calls.Load() == 2 && !app.indexBusy.Peek() })
+	if app.indexError.Peek() != "" {
+		t.Fatalf("index error not cleared after successful retry: %q", app.indexError.Peek())
 	}
 }
 

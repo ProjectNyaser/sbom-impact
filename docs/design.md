@@ -74,12 +74,11 @@ flowchart LR
 
 添加项目时「本地路径」旁提供「选择文件夹…」，调用 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，结果通过 `c.Post` 回 UI 线程，弹窗期间按钮禁用；取消不改变表单，错误显示在表单错误区。选择文件夹与手输/粘贴路径变化都会触发 `ecosystem.Detect(root)`，成功时设置 `formEcosystem` 并显示「已识别：<id>（<evidence>）」，失败显示「未能识别生态，请手动选择」且保留当前生态；空路径清除提示。
 
-识别顺序在 `detect.go` 中固定为两层，命中即停：
+识别只检查各生态解析器真正支持的入口文件，命中即停。跨生态顺序在 `detect.go` 的 `detectOrder` 中固定为：
 
-1. 锁文件层：npm（`package-lock.json`、`pnpm-lock.yaml`、`yarn.lock`）→ pypi（`uv.lock`）→ crates.io（`Cargo.lock`）→ rubygems（`Gemfile.lock`）→ packagist（`composer.lock`）→ nuget（`packages.lock.json`）→ hex（`mix.lock`）→ pub（`pubspec.lock`）→ swifturl（`Package.resolved`）→ cran（`renv.lock`）→ hackage（`cabal.project.freeze`）→ opam（`opam.locked`、`*.opam.locked`）→ julia（`Manifest.toml`）。
-2. 清单文件层：npm（`package.json`）→ pypi（`requirements.txt`、`requirements-*.txt`、`pyproject.toml`、`Pipfile`）→ maven（`pom.xml`）→ go（`go.mod`）→ crates.io（`Cargo.toml`）→ rubygems（`Gemfile`）→ packagist（`composer.json`）→ nuget（`packages.config`、`*.csproj`）→ hex（`mix.exs`）→ pub（`pubspec.yaml`）→ github-actions（`.github/workflows/*.yml`、`*.yaml`）→ hackage（`*.cabal`）→ opam（`*.opam`）→ julia（`Project.toml`）。
+npm → pypi → crates.io → rubygems → packagist → nuget → hex → pub → swifturl → cran → hackage → opam → julia → maven → go → github-actions。
 
-按上述规则表的顺序逐条 glob，同一层内命中即停，多个 glob 命中按文件名排序取第一个；evidence 返回相对项目根的斜杠路径。规则集中写在 `detect.go` 的固定规则表里，不在业务代码里写死判断。空目录、不存在的路径、文件路径均返回未识别。手动修改生态下拉后同一路径不再触发识别覆盖，路径变化时才重新识别。
+同一生态内严格按该组件 `Lockfiles()` 的顺序检查：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各一个入口文件。`package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器不支持的文件不再作为识别证据。按上述顺序逐条 glob，多个 glob 命中按文件名排序取第一个；evidence 返回相对项目根的斜杠路径。空目录、不存在的路径、文件路径均返回未识别。手动修改生态下拉后同一路径不再触发识别覆盖，路径变化时才重新识别。
 
 ## 3. 核心数据库表结构与 ER 图
 
@@ -162,7 +161,7 @@ erDiagram
 | fixed_version | TEXT | 否 | 修复版本，没有则为 NULL |
 | osv_url | TEXT | 否 | 漏洞详情链接 |
 
-设计取舍：组件不单独建表，直接存进快照的 `components_json`，把表数量控制在 3 张；影响面查询时从最新快照解析 JSON 并关联命中记录。
+设计取舍：组件不单独建表，直接存进快照的 `components_json`，把表数量控制在 3 张；影响面查询时从每个项目最近一次成功快照解析 JSON 并关联命中记录。
 
 ### 3.3 OSV 单文件数据库（`data/osv/<id>.sqlite`）
 
@@ -175,7 +174,7 @@ erDiagram
 | `vulns` | `pkg, osv_id, entry`（主键 `pkg, osv_id`） | `entry` 为紧凑 JSON（`s/sev/u/r/v`）；仅 non-withdrawn 记录生成 |
 | 索引 | `idx_vulns_osv_id ON vulns(osv_id)` | 增量/全量 diff 按 osv_id 删旧行插新行 |
 
-同步策略：首次或 `--force` 下载完整 CSV 与 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta`（含 CSV 的 `ETag` / `Last-Modified`），随后 `VACUUM` 并原子替换文件。之后每次请求 `modified_id.csv` 都带 `If-None-Match` / `If-Modified-Since`，内容未变时服务器返回 304，直接跳过正文与后续流程；200 时将行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应，成功后保存新校验值；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。本地不保留原始 JSON，schema 变更需重建时用 `index update --force` 重新下载；旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
+同步策略：首次或 `--force` 下载完整 CSV 作为回退时间表，再下载 `all.zip`，解压解析后在同一个事务里写 `records + vulns + meta`，随后 `VACUUM` 并原子替换文件。`records.modified` 优先取 `all.zip` JSON 的 `modified`，缺失时才回退 CSV 时间；全量响应不是条件请求，因此不写 `csv_etag` / `csv_last_modified`，旧校验值随旧文件替换掉。之后每次请求 `modified_id.csv` 都带已有的 `If-None-Match` / `If-Modified-Since`，内容未变时服务器返回 304，直接跳过正文与后续流程；200 时将行插入临时表 `incoming`：轻量增量流式读到时间小于 `MAX(records.modified)` 即停并关闭响应，成功后保存新校验值；完整 diff（距 `full_diff_at` 满 7 天或 `--full-diff`）读完整 CSV。全量后的第一次增量从无条件请求开始，成功后建立校验值。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID、拉单条 JSON 并在事务内 upsert `records` 与重建 `vulns` 行；完整 diff 额外删除 `records` 有而 `incoming` 无的条目及对应 `vulns` 行。本地不保留原始 JSON，schema 变更需重建时用 `index update --force` 重新下载；旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
 
 ## 4. 核心服务接口设计
 
@@ -186,11 +185,11 @@ erDiagram
 | 函数 | 包 | 功能说明 | 核心参数 | 返回 |
 | --- | --- | --- | --- | --- |
 | `CreateProject(st, in)` | `internal/service` | 校验路径、生态并去重后添加项目 | `CreateInput{Name, Path, Ecosystem}`（`Name` 可空，默认目录名；`Ecosystem` 必须是注册表 id） | `store.Project`、`error` |
-| `ScanProject(st, projectID)` | `internal/service` | 解析依赖生成 SBOM、匹配漏洞、写入快照 | 项目 id | `ScanResult`、`error` |
+| `ScanProject(st, projectID)` | `internal/service` | 解析依赖生成 SBOM、匹配漏洞、在同一事务写入快照与命中 | 项目 id | `ScanResult`、`error` |
 | `st.ListProjects()` | `internal/store` | 项目列表（含最近扫描摘要） | 无 | `[]ProjectSummary`、`error` |
 | `st.DeleteProject(id)` | `internal/store` | 删除项目及其快照、命中 | 项目 id | `error` |
 | `st.ListSnapshots(projectID)` / `st.ListAllSnapshots()` | `internal/store` | 某项目 / 全部项目的快照历史（时间倒序） | 项目 id / 无 | `[]SnapshotSummary`、`error` |
-| `report.ImpactReport(st, filters)` | `internal/report` | 影响面报告（默认取各项目最新快照） | `Filters{ProjectID, Severity, OsvID, Component}` | `Impact{Summary, Items}`、`error` |
+| `report.ImpactReport(st, filters)` | `internal/report` | 影响面报告（每个项目取最近一次成功快照，失败快照保留但不出现在报告） | `Filters{ProjectID, Severity, OsvID, Component}` | `Impact{Summary, Items}`、`error` |
 | `report.VulnDetail(st, osvID)` | `internal/report` | 单个漏洞的详情与受影响项目 | OSV ID | `*Item`、`error` |
 | `osv.UpdateEcosystem(id, opts)` | `internal/osv` | 更新一个生态的本地 OSV 单文件（轻量增量 / 全量 diff / `--force`） | `UpdateOptions{DataDir, BaseURL, Client, Out, Progress, Force, ForceDiff, Now}` | `UpdateResult`、`error` |
 | `osv.DataStatusFor(id)` | `internal/osv` | 该生态漏洞库状态（存在、可读、记录数、条目数、字节数） | 生态 id | `DataStatus` |
@@ -238,12 +237,13 @@ type ScanResult struct {
 - 扫描失败（路径不存在、lockfile 解析失败）不中断界面，写入一条 `status=failed` 快照并返回 `Error` 文案。
 - 该生态本地 OSV 数据文件缺失或不可读时扫描仍成功，`VulnCount=0`，`Warning` 提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
 - 时间统一 ISO 8601 UTC 字符串；普通漏洞严重级别缺失写 `unknown`，`MAL-*` 恶意包记录统一归为 `malicious`。
+- 影响面报告只取每个项目最近一次成功快照，失败快照保留在历史中但不进入报告；`Affected` 为每个受影响项保留各自的 `fixed_version`，顶层 `Item.FixedVersion` 取首个非空值。
 - 影响面报告的 `Summary` 只统计当前筛选结果：`Projects` 为有命中的项目数，`Components` 为有命中的去重组件数（项目 + 组件名 + 版本），`Vulnerabilities` 为按 OSV ID 去重的漏洞数（含恶意包），`BySeverity` 中会有 `malicious` 分类。
 
 ## 5. 关键设计决策
 
 1. 组件存进快照 JSON，不单独建组件表，表数量控制在 3 张。
-2. 每次扫描新增一条快照，旧快照保留，历史可回看。
+2. 每次扫描新增一条快照，旧快照保留，可回看组件数与漏洞命中数的变化；失败快照同样保留指纹，但影响面报告只取每个项目最近一次成功快照。
 3. 桌面应用为纯 Go + MyGO 单进程，不监听端口，无 HTTP 接口与前端构建链；扫描在后台 goroutine 执行并写入快照；常驻自动化服务顺序执行对账、重扫与更新，不做持久化任务队列。
 4. 同一路径重复添加返回 409，不重复建项目。
 5. 每个生态只维护一个 OSV SQLite 文件（`records + vulns + meta`），匹配直接读 `vulns`，缺文件时返回空并提示先更新漏洞库。

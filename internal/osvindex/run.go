@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,12 +106,10 @@ func runUpdate(args []string, stdout io.Writer) int {
 		fmt.Fprintln(stdout, "error:", err)
 		return 1
 	}
-	client := &http.Client{}
 	for _, id := range ids {
 		if _, err := osv.UpdateEcosystem(id, osv.UpdateOptions{
 			DataDir:   dir,
 			BaseURL:   *baseURL,
-			Client:    client,
 			Out:       stdout,
 			Force:     *force || *full,
 			ForceDiff: *fullDiff,

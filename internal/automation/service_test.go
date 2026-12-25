@@ -534,6 +534,98 @@ func TestServiceDownloadsOnlyUsedEcosystemsOnDemand(t *testing.T) {
 	}
 }
 
+func TestServiceNotifyOnlyOnObservedChange(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	fake := newFakeState()
+	newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	scanErrText := "scan boom"
+	var notifyCount int
+	svc := New(st, Options{
+		Interval: time.Hour,
+		Scan: func(id int64) (service.ScanResult, error) {
+			if scanErrText != "" {
+				return service.ScanResult{}, fmt.Errorf("%s", scanErrText)
+			}
+			return fake.scan(st)(id)
+		},
+		Update: fake.update,
+		Notify: func() { notifyCount++ },
+		Now:    newFakeClock().Now,
+		Logf:   fake.logf,
+	})
+	ctx := context.Background()
+	svc.tick(ctx)
+	if notifyCount != 1 {
+		t.Fatalf("notifies after first failing tick = %d, want 1", notifyCount)
+	}
+	for i := 0; i < 3; i++ {
+		svc.tick(ctx)
+	}
+	if notifyCount != 1 {
+		t.Fatalf("identical failing ticks triggered %d notifies, want 1", notifyCount)
+	}
+
+	scanErrText = "different scan boom"
+	svc.tick(ctx)
+	if notifyCount != 2 {
+		t.Fatalf("changed error notifies = %d, want 2", notifyCount)
+	}
+
+	// A later cycle with no errors writes a snapshot and clears LastError.
+	scanErrText = ""
+	svc.tick(ctx)
+	if svc.Status().LastError != "" {
+		t.Fatalf("LastError not cleared after clean cycle: %q", svc.Status().LastError)
+	}
+	if notifyCount <= 2 {
+		t.Fatalf("state recovery did not notify: %d", notifyCount)
+	}
+}
+
+func TestServiceUpdateCycleKeepsFailureUntilCleanCycle(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	writeOsvData(t, osvDir, "npm")
+	writeOsvData(t, osvDir, "pypi")
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	failNpm := true
+	update := func(id string, progress func(string)) error {
+		if id == "npm" && failNpm {
+			return fmt.Errorf("npm update failed")
+		}
+		return nil
+	}
+	svc := New(st, Options{
+		Interval:       time.Hour,
+		UpdateInterval: time.Hour,
+		Scan:           fake.scan(st),
+		Update:         update,
+		Now:            clock.Now,
+		Logf:           fake.logf,
+	})
+	svc.lastUpdate = clock.Now()
+	ctx := context.Background()
+	clock.Advance(2 * time.Hour)
+	svc.tick(ctx)
+	// pypi runs after npm and succeeds, but must not erase npm's error.
+	if got := svc.Status().LastError; got != "npm update failed" {
+		t.Fatalf("LastError after one failed ecosystem = %q", got)
+	}
+
+	failNpm = false
+	clock.Advance(2 * time.Hour)
+	svc.tick(ctx)
+	if got := svc.Status().LastError; got != "" {
+		t.Fatalf("LastError after clean update cycle = %q, want empty", got)
+	}
+}
+
 func TestStartReturnsImmediatelyAndStopsOnCancel(t *testing.T) {
 	t.Setenv("OSV_DATA_DIR", t.TempDir())
 	st := newTestStore(t)

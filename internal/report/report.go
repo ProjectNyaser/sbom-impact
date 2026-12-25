@@ -20,10 +20,11 @@ var severityOrder = map[string]int{
 }
 
 type Affected struct {
-	ProjectID   int64  `json:"project_id"`
-	ProjectName string `json:"project_name"`
-	Component   string `json:"component"`
-	Version     string `json:"version"`
+	ProjectID    int64   `json:"project_id"`
+	ProjectName  string  `json:"project_name"`
+	Component    string  `json:"component"`
+	Version      string  `json:"version"`
+	FixedVersion *string `json:"fixed_version"`
 }
 
 type Item struct {
@@ -140,11 +141,15 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 			idx = len(items) - 1
 			indexByOsv[hit.OsvID] = idx
 		}
+		if items[idx].FixedVersion == nil && hit.FixedVersion != nil {
+			items[idx].FixedVersion = hit.FixedVersion
+		}
 		items[idx].Affected = append(items[idx].Affected, Affected{
-			ProjectID:   pid,
-			ProjectName: projectNames[pid],
-			Component:   hit.ComponentName,
-			Version:     hit.ComponentVersion,
+			ProjectID:    pid,
+			ProjectName:  projectNames[pid],
+			Component:    hit.ComponentName,
+			Version:      hit.ComponentVersion,
+			FixedVersion: hit.FixedVersion,
 		})
 	}
 	sort.SliceStable(items, func(i, j int) bool {

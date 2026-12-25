@@ -45,26 +45,18 @@ func TestDetectEcosystems(t *testing.T) {
 	}
 }
 
-func TestDetectManifestFallbacksAndGlobs(t *testing.T) {
+func TestDetectSupportedSecondaryFilesAndGlobs(t *testing.T) {
 	cases := []struct {
 		id       string
 		files    []string
 		evidence string
 	}{
-		{"npm", []string{"package.json"}, "package.json"},
-		{"pypi", []string{"requirements-dev.txt"}, "requirements-dev.txt"},
+		{"npm", []string{"pnpm-lock.yaml"}, "pnpm-lock.yaml"},
 		{"pypi", []string{"pyproject.toml"}, "pyproject.toml"},
-		{"pypi", []string{"Pipfile"}, "Pipfile"},
-		{"crates.io", []string{"Cargo.toml"}, "Cargo.toml"},
-		{"rubygems", []string{"Gemfile"}, "Gemfile"},
-		{"packagist", []string{"composer.json"}, "composer.json"},
-		{"nuget", []string{"App.csproj"}, "App.csproj"},
-		{"hex", []string{"mix.exs"}, "mix.exs"},
-		{"pub", []string{"pubspec.yaml"}, "pubspec.yaml"},
+		{"nuget", []string{"packages.config"}, "packages.config"},
 		{"github-actions", []string{".github/workflows/release.yaml"}, ".github/workflows/release.yaml"},
-		{"hackage", []string{"demo.cabal"}, "demo.cabal"},
-		{"opam", []string{"demo.opam"}, "demo.opam"},
-		{"julia", []string{"Project.toml"}, "Project.toml"},
+		{"opam", []string{"opam.lock"}, "opam.lock"},
+		{"opam", []string{"demo.opam.locked"}, "demo.opam.locked"},
 	}
 	for _, tc := range cases {
 		root := t.TempDir()
@@ -84,6 +76,24 @@ func TestDetectManifestFallbacksAndGlobs(t *testing.T) {
 	}
 }
 
+func TestDetectIgnoresUnsupportedFiles(t *testing.T) {
+	unsupported := []string{
+		"package.json", "yarn.lock", "requirements-dev.txt", "Pipfile", "Cargo.toml",
+		"Gemfile", "composer.json", "App.csproj", "mix.exs", "pubspec.yaml",
+		"demo.cabal", "demo.opam", "Project.toml",
+	}
+	for _, name := range unsupported {
+		root := t.TempDir()
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if id, evidence, ok := Detect(root); ok {
+			t.Fatalf("unsupported %s detected as (%q, %q)", name, id, evidence)
+		}
+	}
+}
+
 func TestDetectPriority(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -97,14 +107,19 @@ func TestDetectPriority(t *testing.T) {
 			id:    "crates.io", evidence: "Cargo.lock",
 		},
 		{
-			name:  "lock file beats pypi requirement manifest",
-			files: []string{"requirements.txt", "uv.lock"},
+			name:  "pypi requirements before uv.lock and pyproject.toml",
+			files: []string{"pyproject.toml", "uv.lock", "requirements.txt"},
+			id:    "pypi", evidence: "requirements.txt",
+		},
+		{
+			name:  "pypi uv.lock before pyproject.toml",
+			files: []string{"pyproject.toml", "uv.lock"},
 			id:    "pypi", evidence: "uv.lock",
 		},
 		{
-			name:  "manifest order: npm before maven",
-			files: []string{"pom.xml", "package.json"},
-			id:    "npm", evidence: "package.json",
+			name:  "unsupported manifest ignored in favor of supported lockfile",
+			files: []string{"package.json", "Cargo.lock"},
+			id:    "crates.io", evidence: "Cargo.lock",
 		},
 		{
 			name:  "npm lock file order",
@@ -112,14 +127,14 @@ func TestDetectPriority(t *testing.T) {
 			id:    "npm", evidence: "package-lock.json",
 		},
 		{
-			name:  "glob evidence is relative",
-			files: []string{"demo.cabal", "pom.xml"},
-			id:    "maven", evidence: "pom.xml",
+			name:  "opam descriptor order",
+			files: []string{"opam.lock", "pkg.opam.locked", "opam.locked"},
+			id:    "opam", evidence: "opam.locked",
 		},
 		{
-			name:  "only hackage cabal",
-			files: []string{"demo.cabal"},
-			id:    "hackage", evidence: "demo.cabal",
+			name:  "glob evidence is relative",
+			files: []string{".github/workflows/release.yaml", "Cargo.toml"},
+			id:    "github-actions", evidence: ".github/workflows/release.yaml",
 		},
 	}
 	for _, tc := range cases {

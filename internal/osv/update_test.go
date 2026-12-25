@@ -277,8 +277,8 @@ func TestUpdateConditionalFeedReturns304(t *testing.T) {
 	if full.Mode != "full" || full.Records != 1 {
 		t.Fatalf("full result: %+v", full)
 	}
-	if got := readMeta(DataPath("maven"), CSVETagKey); got != `"v1"` {
-		t.Fatalf("stored etag = %q, want \"v1\"", got)
+	if got := readMeta(DataPath("maven"), CSVETagKey); got != "" {
+		t.Fatalf("full update must not store csv etag, got %q", got)
 	}
 
 	before, _ := state.csvStats()
@@ -288,9 +288,26 @@ func TestUpdateConditionalFeedReturns304(t *testing.T) {
 		t.Fatal(err)
 	}
 	if inc.Mode != "incremental" || inc.Added != 0 || inc.Updated != 0 || inc.Removed != 0 {
-		t.Fatalf("not-modified result: %+v", inc)
+		t.Fatalf("first incremental result: %+v", inc)
 	}
 	after, sent := state.csvStats()
+	if after != before+1 || sent != "" {
+		t.Fatalf("first incremental must be unconditional: hits=%d sent=%q", after-before, sent)
+	}
+	if got := readMeta(DataPath("maven"), CSVETagKey); got != `"v1"` {
+		t.Fatalf("stored etag after incremental = %q, want \"v1\"", got)
+	}
+
+	before = after
+	out.Reset()
+	cached, err := UpdateEcosystem("maven", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cached.Mode != "incremental" || cached.Added != 0 || cached.Updated != 0 || cached.Removed != 0 {
+		t.Fatalf("304 result: %+v", cached)
+	}
+	after, sent = state.csvStats()
 	if after != before+1 || sent != `"v1"` {
 		t.Fatalf("conditional headers: hits=%d sent=%q", after-before, sent)
 	}
@@ -317,6 +334,103 @@ func TestUpdateConditionalFeedReturns304(t *testing.T) {
 	_, sent = state.csvStats()
 	if sent != `"v1"` {
 		t.Fatalf("changed feed request should carry old etag, got %q", sent)
+	}
+}
+
+func TestUpdateFullUsesJSONModifiedAndClearsCSVValidators(t *testing.T) {
+	withoutModified := mavenRecordJSON(t, "GHSA-live", "2.0", "")
+	fallbackOnly := mavenRecordJSON(t, "GHSA-fallback", "2.0", "")
+	withModified := []byte(`{"id":"GHSA-live","modified":"2026-01-05T04:05:06Z","summary":"issue GHSA-live","affected":[{"package":{"ecosystem":"Maven","name":"org.example:demo"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"2.0"}]}]}]}`)
+	state := &updateServerState{
+		csv:     "2026-01-03T00:00:00Z,GHSA-live\n2026-01-02T00:00:00Z,GHSA-fallback\n",
+		etag:    `"v1"`,
+		records: map[string][]byte{"GHSA-live": withModified, "GHSA-fallback": fallbackOnly},
+		allZip: makeZipBytes(t, map[string]string{
+			"GHSA-live.json":     string(withoutModified),
+			"GHSA-fallback.json": string(fallbackOnly),
+		}),
+	}
+	server := httptest.NewServer(state)
+	defer server.Close()
+	dir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", dir)
+	opts := UpdateOptions{DataDir: dir, BaseURL: server.URL, Client: server.Client(), Out: &bytes.Buffer{}}
+	if _, err := UpdateEcosystem("maven", opts); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", sqliteWritableDSN(DataPath("maven")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?), (?, ?)", CSVETagKey, `"stale"`, CSVLastModifiedKey, "old-date"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	state.mu.Lock()
+	state.allZip = makeZipBytes(t, map[string]string{
+		"GHSA-live.json":     string(withModified),
+		"GHSA-fallback.json": string(fallbackOnly),
+	})
+	state.mu.Unlock()
+	opts.Force = true
+	if _, err := UpdateEcosystem("maven", opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.Force = false
+	records := dataRecords(t, dir, "maven")
+	if records["GHSA-live"] != "2026-01-05T04:05:06Z" || records["GHSA-fallback"] != "2026-01-02T00:00:00Z" {
+		t.Fatalf("full modified values: %+v", records)
+	}
+	if got := readMeta(DataPath("maven"), CSVETagKey); got != "" {
+		t.Fatalf("csv_etag after full = %q, want empty", got)
+	}
+	if got := readMeta(DataPath("maven"), CSVLastModifiedKey); got != "" {
+		t.Fatalf("csv_last_modified after full = %q, want empty", got)
+	}
+
+	// Align the feed timestamp with the stored record so the first incremental
+	// only verifies validator acquisition, then serves 304 for the same ETag.
+	state.set(map[string][]byte{"GHSA-live": withModified, "GHSA-fallback": fallbackOnly}, "2026-01-05T04:05:06Z,GHSA-live\n2026-01-02T00:00:00Z,GHSA-fallback\n")
+	out := &bytes.Buffer{}
+	opts.Out = out
+	first, err := UpdateEcosystem("maven", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Mode != "incremental" || strings.Contains(out.String(), "304") {
+		t.Fatalf("first incremental should return 200: %+v output=%s", first, out.String())
+	}
+	_, sent := state.csvStats()
+	if sent != "" {
+		t.Fatalf("first incremental sent If-None-Match %q", sent)
+	}
+	if got := readMeta(DataPath("maven"), CSVETagKey); got != `"v1"` {
+		t.Fatalf("incremental etag = %q, want \"v1\"", got)
+	}
+
+	out.Reset()
+	before, _ := state.csvStats()
+	second, err := UpdateEcosystem("maven", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, sent := state.csvStats()
+	if second.Mode != "incremental" || after != before+1 || sent != `"v1"` || !strings.Contains(out.String(), "HTTP 304") {
+		t.Fatalf("second incremental should be 304: %+v sent=%q output=%s", second, sent, out.String())
+	}
+}
+
+func TestDefaultUpdateHTTPClientTimeouts(t *testing.T) {
+	client := defaultUpdateHTTPClient()
+	if client.Timeout < 5*time.Minute {
+		t.Fatalf("client timeout too short for all.zip: %v", client.Timeout)
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport.ResponseHeaderTimeout <= 0 {
+		t.Fatalf("expected ResponseHeaderTimeout on http.Transport, got %#v", client.Transport)
 	}
 }
 

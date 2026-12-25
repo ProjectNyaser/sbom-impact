@@ -205,10 +205,6 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	if err != nil {
 		return ScanResult{}, err
 	}
-	snapshot, err := st.CreateSnapshotWithFingerprint(project.ID, "success", payload, len(components), nil, sourceHash, osvStamp)
-	if err != nil {
-		return ScanResult{}, err
-	}
 	hitInputs := make([]store.HitInput, 0, len(hits))
 	for _, hit := range hits {
 		summary := hit.Summary
@@ -224,7 +220,8 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 			OsvURL:           hit.OsvURL,
 		})
 	}
-	if _, err := st.AddHits(snapshot.ID, hitInputs); err != nil {
+	snapshot, err := st.SaveSnapshotWithHits(project.ID, "success", payload, len(components), nil, sourceHash, osvStamp, hitInputs)
+	if err != nil {
 		return ScanResult{}, err
 	}
 	return ScanResult{

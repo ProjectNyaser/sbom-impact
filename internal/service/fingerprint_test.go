@@ -125,6 +125,54 @@ func TestFingerprintOsvStampMatchesDataStamp(t *testing.T) {
 	}
 }
 
+func TestScanProjectRollsBackSnapshotWhenHitInsertFails(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	writeOsvFixture(t, osvDir, "npm")
+	osvDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(osvDir, "npm.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = osvDB.Exec(`INSERT INTO vulns (pkg, osv_id, entry) VALUES ('lodash', 'GHSA-test-lodash', '{"s":"test","sev":"high","r":[["ECOSYSTEM",["i:0","f:5.0"]]]}')`)
+	osvDB.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "scan-atomic.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	projectDir := t.TempDir()
+	writeLockfile(t, projectDir, "package-lock.json", `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.20"}}}`)
+	project, err := CreateProject(st, CreateInput{Path: projectDir, Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	external, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = external.Exec(`CREATE TRIGGER fail_scan_hits BEFORE INSERT ON vulnerability_hits BEGIN SELECT RAISE(ABORT, 'forced hit failure'); END`)
+	external.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, scanErr := ScanProject(st, project.ID)
+	if scanErr == nil {
+		t.Fatalf("expected hit insert error from ScanProject, result=%+v", res)
+	}
+	snapshots, err := st.ListSnapshots(project.ID)
+	if err != nil || len(snapshots) != 0 {
+		t.Fatalf("snapshots after rolled-back scan = %+v err=%v, want none", snapshots, err)
+	}
+}
+
 func TestScanProjectStoresFingerprintsForSuccessAndFailure(t *testing.T) {
 	osvDir := t.TempDir()
 	t.Setenv("OSV_DATA_DIR", osvDir)

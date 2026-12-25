@@ -48,12 +48,13 @@ OpenSSF Malicious Packages 的报告以 `MAL-*` 的 ID 混在各生态 OSV feed 
 
 添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.Detect` 自动识别生态（`internal/ecosystem/detect.go`），成功时切换生态下拉并显示如「已识别：npm（package-lock.json）」的提示（evidence 为相对项目根目录的命中文件）；无法识别时提示「未能识别生态，请手动选择」，当前生态保持不变。仍可手动修改生态下拉：同一路径不会重复识别覆盖手动选择，路径再次变化时重新识别。
 
-识别顺序固定：先锁文件/状态文件，再清单文件；同一层内按下列顺序检查，命中即停，glob 命中按文件名排序取第一个：
+识别只覆盖各生态解析器真正支持的入口文件，不再把 `package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器读不了的文件当成可识别证据。跨生态按固定顺序检查，命中即停：
 
-1. 锁文件层：npm（`package-lock.json` → `pnpm-lock.yaml` → `yarn.lock`）→ pypi（`uv.lock`）→ crates.io（`Cargo.lock`）→ rubygems（`Gemfile.lock`）→ packagist（`composer.lock`）→ nuget（`packages.lock.json`）→ hex（`mix.lock`）→ pub（`pubspec.lock`）→ swifturl（`Package.resolved`）→ cran（`renv.lock`）→ hackage（`cabal.project.freeze`）→ opam（`opam.locked` → `*.opam.locked`）→ julia（`Manifest.toml`）。
-2. 清单文件层：npm（`package.json`）→ pypi（`requirements.txt` → `requirements-*.txt` → `pyproject.toml` → `Pipfile`）→ maven（`pom.xml`）→ go（`go.mod`）→ crates.io（`Cargo.toml`）→ rubygems（`Gemfile`）→ packagist（`composer.json`）→ nuget（`packages.config` → `*.csproj`）→ hex（`mix.exs`）→ pub（`pubspec.yaml`）→ github-actions（`.github/workflows/*.yml` → `*.yaml`）→ hackage（`*.cabal`）→ opam（`*.opam`）→ julia（`Project.toml`）。
+npm → pypi → crates.io → rubygems → packagist → nuget → hex → pub → swifturl → cran → hackage → opam → julia → maven → go → github-actions。
 
-例如目录同时有 `pom.xml` 和 `Cargo.lock` 时识别为 crates.io（锁文件优先）；同时只有 `pom.xml` 和 `package.json` 时识别为 npm（同一层按固定顺序）。空目录、不存在的路径或传入文件路径返回未识别。
+同一生态内按解析器读取顺序检查：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各只有一个入口文件。glob 命中按文件名排序取第一个，evidence 返回相对项目根的斜杠路径。
+
+例如目录同时有 `pom.xml` 和 `Cargo.lock` 时识别为 crates.io；只有 `package.json` 时返回未识别并提示手动选择，因为 npm 解析器只读 `package-lock.json` 与 `pnpm-lock.yaml`。空目录、不存在的路径或传入文件路径返回未识别。
 
 ## 目录结构
 
@@ -117,8 +118,8 @@ go test ./...
 ### index update 同步策略
 
 - **单文件 schema（`format_version=3`）**：`meta(key, value)`、`records(id, modified)`、`vulns(pkg, osv_id, entry)` 与索引 `idx_vulns_osv_id`。不保存原始 OSV JSON，也不做额外压缩；不再存在独立快照目录、索引目录或 raw 表。
-- **首次 / `--force` / `--full`**：先拉完整 `modified_id.csv`，再下载 `all.zip` 到临时文件逐个解压解析，在同一事务写 `records + vulns + meta`（`all.zip` 内所有记录都进 `records`，withdrawn 记录只写 `records`、不生成 `vulns` 行），最后做 `VACUUM` 并原子替换目标 SQLite。
-- **条件请求（RSS 式刷新）**：首次全量或成功同步后把响应的 `ETag` / `Last-Modified` 存入 `meta` 的 `csv_etag` / `csv_last_modified`；下次请求带 `If-None-Match` / `If-Modified-Since`，内容未变时服务器返回 `304 Not Modified`，不读正文也不拉任何记录，输出 `not modified (HTTP 304)`；只有同步成功才更新这两个校验值，失败时保留旧值以便下次重试。
+- **首次 / `--force` / `--full`**：先拉完整 `modified_id.csv` 作为回退时间表，再下载 `all.zip` 到临时文件逐个解压解析；每条记录的 `modified` 优先取 `all.zip` JSON 里的字段，JSON 缺失时才回退 CSV 时间，避免用远端清单时间覆盖旧记录的真实修改时间。随后在同一事务写 `records + vulns + meta`（`all.zip` 内所有记录都进 `records`，withdrawn 记录只写 `records`、不生成 `vulns` 行），最后做 `VACUUM` 并原子替换目标 SQLite。全量响应不是条件请求，因此不写入 CSV 的 `ETag` / `Last-Modified`，旧校验值随旧文件一起替换掉。
+- **条件请求（RSS 式刷新）**：增量同步成功后把响应的 `ETag` / `Last-Modified` 存入 `meta` 的 `csv_etag` / `csv_last_modified`；下次请求带 `If-None-Match` / `If-Modified-Since`，内容未变时服务器返回 `304 Not Modified`，不读正文也不拉任何记录，输出 `not modified (HTTP 304)`；只有同步成功才更新这两个校验值，失败时保留旧值以便下次重试。全量更新后的第一次增量从无条件请求开始，成功后建立校验值。
 - **集合同构的 CSV 对比**：`modified_id.csv` 的行就是 `records(id, modified)` 的投影，先插入临时表 `incoming`。轻量增量流式读取 CSV，遇到时间严格小于当前水位线（直接 `SELECT MAX(modified) FROM records`，不另存 `meta.watermark`）就停止并关闭响应；完整 diff（距上次 `full_diff_at` 满 7 天或 `--full-diff`）读取整份 CSV。两者之后走同一段逻辑：`incoming LEFT JOIN records` 得到新增/改动 ID 并拉取单条 `<ID>.json`，事务内 upsert `records` 并按 `osv_id` 删旧插新 `vulns`；完整 diff 额外删除 `records` 中有而 `incoming` 中没有的条目及其 `vulns` 行。
 - **withdrawn**：非空 `withdrawn` 记录仍保存在 `records`，但 `vulns` 不保留其行，因此全量对比不会把它当作新条目反复拉取，也不会参与匹配。
 - **重建代价**：本地不留原始 JSON；将来 schema 变更需要重建时，通过 `index update --force` 重新下载 `all.zip` 生成新文件。旧 `format_version=2` 文件按版本不匹配当作未准备，`index update` 会走全量重建。
@@ -139,7 +140,7 @@ go test ./...
 
 应用运行期间，同一进程内的 `internal/automation` 服务一直在跑：
 
-- 启动先对账一次，之后每 `poll_seconds`（默认 60 秒）比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与最新快照里存的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并追加一条快照；旧快照没有指纹时启动后会各补扫一条。
+- 启动先对账一次，之后每 `poll_seconds`（默认 60 秒）比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与最近一次尝试（含失败）快照里存的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并追加一条快照；旧快照没有指纹时启动后会各补扫一条。
 - 按需首次下载：项目使用某个生态而本地还没有该生态 OSV 库时，常驻服务只为这个生态下载 `all.zip`（添加项目后立即触发，启动时对已有项目补查；同一生态失败后至少隔 1 小时再重试），下载完自动扫描该项目；未使用的生态不会被自动下载。
 - 每 `auto_update_hours`（默认 6 小时）对**已有本地数据库**的生态做一次增量更新（不自动更新未准备的生态），更新完自动重扫受影响项目；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关掉定时更新。
 - 手动「扫描」按钮始终追加新快照；漏洞库页的手动更新与自动更新共用同一把互斥锁，不会同时写同一个文件。
@@ -153,9 +154,9 @@ go test ./...
 
 快照历史不占一级页签：点项目卡片的「查看快照」进入该项目的二级快照视图，顶部左侧有「← 返回项目列表」按钮；视图内保留「项目」下拉框（可选「全部项目」看跨项目汇总）与「刷新」按钮。
 
-- **批量扫描**：在单个后台 goroutine 中按项目列表顺序逐个扫描，卡片依次显示「扫描中…」与逐条结果，批量栏显示「正在扫描 i/n：项目名」进度，完成后自动刷新项目列表、影响面报告与快照历史；选中状态保留。
+- **批量扫描**：在单个后台 goroutine 中按项目列表顺序逐个扫描，卡片依次显示「扫描中…」与逐条结果，批量栏显示「正在扫描 i/n：项目名」进度，完成后自动刷新项目列表、影响面报告与快照历史；选中状态保留。切到其他页签时批量任务继续在后台执行，进度与结果保留，回到项目页仍能看到。
 - **批量删除**：点击后先展开红色确认条，列出将删除的项目数量与「全部快照与漏洞命中会一并移除」的提示；「确认删除」才真正删除，「取消」保留选择。删除所选项目后清空选择并刷新页面。
-- 批量任务进行中，选择框、全选、批量按钮与逐项目扫描/删除都会禁用，避免并发冲突；离开项目页会取消批量任务的回调（已开始的扫描仍会写完数据库，下次进入页面重新加载）。
+- 批量任务进行中，选择框、全选、批量按钮与逐项目扫描/删除都会禁用，避免并发冲突；单项目扫描切页时仍丢弃界面回调（扫描继续写库，下次进入页面重新加载）。
 
 ### 原生 UI 的「漏洞库」页
 

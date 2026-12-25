@@ -250,6 +250,45 @@ func TestCreateSnapshotWithFingerprintRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLatestSuccessfulSnapshotsAndAtomicSaveWithHits(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "hits.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	project, err := st.CreateProject("p", "E:/Projects/atomic", "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hit := HitInput{ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm", OsvID: "GHSA-ok"}
+	snap, err := st.SaveSnapshotWithHits(project.ID, "success", []byte(`[{"name":"lodash"}]`), 1, nil, "hash-1", "stamp-1", []HitInput{hit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateSnapshotWithFingerprint(project.ID, "failed", []byte("[]"), 0, nil, "hash-2", "stamp-2"); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := st.LatestSnapshotIDs(&project.ID)
+	if err != nil || ids[project.ID] != snap.ID {
+		t.Fatalf("latest successful IDs = %v err=%v, want snapshot %d", ids, err, snap.ID)
+	}
+	hash, _, ok, err := st.LatestSnapshotFingerprints(project.ID)
+	if err != nil || !ok || hash != "hash-2" {
+		t.Fatalf("latest attempt fingerprint = %q ok=%v err=%v, want failed attempt", hash, ok, err)
+	}
+
+	if _, err := st.db.Exec(`CREATE TRIGGER fail_hit_insert BEFORE INSERT ON vulnerability_hits BEGIN SELECT RAISE(ABORT, 'forced hit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveSnapshotWithHits(project.ID, "success", []byte("[]"), 0, nil, "hash-3", "stamp-3", []HitInput{hit}); err == nil {
+		t.Fatal("expected hit insert failure")
+	}
+	snaps, err := st.ListSnapshots(project.ID)
+	if err != nil || len(snaps) != 2 {
+		t.Fatalf("failed transaction left a snapshot: len=%d err=%v", len(snaps), err)
+	}
+}
+
 func TestLatestSnapshotFingerprintsWithoutSnapshots(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "empty.db"))
 	if err != nil {

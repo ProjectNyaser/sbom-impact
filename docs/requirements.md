@@ -107,9 +107,9 @@ flowchart TD
 | 版本匹配 | 只按 lockfile 中的精确版本匹配，不猜范围版本 |
 | 生态标识 | 使用生态注册表 id 与 OSV 生态名：`npm`、`PyPI`、`Maven`、`Go`、`crates.io`、`RubyGems`、`Packagist`（匹配带源前缀 `Packagist:*`）、`NuGet`、`Hex`、`Pub`、`SwiftURL`、`GitHub Actions`、`CRAN`、`Hackage`、`opam`、`Julia` |
 | 漏洞数据 | 每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，`meta + records + vulns`，`format_version=3`，不存原始 JSON）；`index update` 默认把 `modified_id.csv` 插入临时表与 `records` 集合同构对比，流式增量（水位线取 `MAX(records.modified)`），满 7 天或全量选项做完整 CSV diff；withdrawn 记录写入 `records` 但不生成 `vulns` 行；旧 v2 文件按版本不匹配当作未准备并重建 |
-| 重复扫描 | 每次扫描新增一条快照记录，旧记录保留用于历史对比 |
+| 重复扫描 | 每次扫描新增一条快照记录，旧记录保留，可回看组件数与漏洞命中数变化；报告只取每个项目最近一次成功快照 |
 | 项目去重 | 同一本地路径只保存一个项目 |
-| 生态自动识别 | 目录探测只检查项目根目录及 workflow 子路径：先锁文件后清单文件，各层按固定生态/文件顺序命中即停（完整顺序见 README 与 `internal/ecosystem/detect.go`）；识别成功切换生态下拉并提示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径再次变化时重新识别 |
+| 生态自动识别 | 目录探测只检查项目根目录及 workflow 子路径，且只认各生态解析器实际支持的入口文件：跨生态按固定顺序、同一生态按 `Lockfiles()` 顺序命中即停（完整顺序见 README 与 `internal/ecosystem/detect.go`）；识别成功切换生态下拉并提示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径再次变化时重新识别 |
 | 严重级别 | 取 OSV 记录中的 severity / CVSS，缺失标「未知」 |
 | 升级建议 | 取 OSV affected ranges 中高于当前版本的已修复版本 |
 

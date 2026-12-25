@@ -2,11 +2,77 @@ package nativeui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"sbom-impact/internal/service"
 )
+
+func TestNativeBatchScanContinuesAcrossTabSwitch(t *testing.T) {
+	app := setupNative(t)
+	alpha, err := service.CreateProject(app.st, service.CreateInput{Name: "alpha", Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := service.CreateProject(app.st, service.CreateInput{Name: "beta", Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.reloadProjects()
+
+	origScan := app.scanFn
+	started := make(chan struct{})
+	release := make(chan struct{})
+	first := true
+	app.scanFn = func(id int64) (service.ScanResult, error) {
+		if first {
+			first = false
+			close(started)
+			<-release
+		}
+		return origScan(id)
+	}
+
+	tt := ui.NewTester(app.View, 1280, 820)
+	tt.Frame()
+	if err := tt.Click("全选项目"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("批量扫描"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("batch scan did not start")
+	}
+	gen := app.batchGen
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !app.batchScanning.Peek() || app.batchGen != gen || app.batchProgress.Peek() == "" {
+		t.Fatalf("batch state reset while away: busy=%v gen=%d/%d progress=%q", app.batchScanning.Peek(), app.batchGen, gen, app.batchProgress.Peek())
+	}
+	if err := tt.Click("项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("批量任务进行中，完成后自动刷新项目与报告。") {
+		t.Fatalf("batch progress missing after returning: %q", tt.Texts())
+	}
+
+	close(release)
+	waitFor(t, tt, "batch scan completion after tab switch", func() bool {
+		if app.batchScanning.Peek() || app.batchProgress.Peek() != "" {
+			return false
+		}
+		snapsA, _ := app.st.ListSnapshots(alpha.ID)
+		snapsB, _ := app.st.ListSnapshots(beta.ID)
+		return len(snapsA) == 1 && len(snapsB) == 1
+	})
+}
 
 func TestNativeBatchScanAndDelete(t *testing.T) {
 	app := setupNative(t)

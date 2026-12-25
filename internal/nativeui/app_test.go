@@ -220,7 +220,7 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("漏洞详情（全部项目最新快照）") {
+	if !tt.HasText("漏洞详情（全部项目最近一次成功快照）") {
 		t.Fatalf("detail: %q", tt.Texts())
 	}
 	if !tt.HasText("XSS in vue server renderer") || !tt.HasText("受影响项目（1）") {
@@ -680,7 +680,7 @@ func TestNativeMaliciousPackageReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "malicious package detail", func() bool {
-		return tt.HasText("恶意包详情（全部项目最新快照）")
+		return tt.HasText("恶意包详情（全部项目最近一次成功快照）")
 	})
 }
 

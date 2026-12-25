@@ -46,7 +46,9 @@ func (a *App) AutomationNotify() {
 		}
 		a.reloadProjects()
 		a.reloadReport(a.currentFilters())
-		a.reloadSnapshots()
+		if a.snapView.Peek() {
+			a.reloadSnapshots()
+		}
 		a.reloadIndex()
 		a.refreshAutomationStatus()
 	})

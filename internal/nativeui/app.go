@@ -390,13 +390,10 @@ func (a *App) startScan(id int64, c *ui.Context) {
 	}()
 }
 
-// cancelScans drops the callbacks of scans in flight when the projects page
-// goes away or the window closes. The scans themselves finish writing to the
-// database; the next visit reloads the result from it.
+// cancelScans drops the callbacks of single-project scans in flight when the
+// projects page goes away or the window closes. Batch scans keep running and
+// posting to the root context; their results remain visible on return.
 func (a *App) cancelScans() {
-	a.batchGen++
-	a.batchScanning.Set(false)
-	a.batchProgress.Set("")
 	a.confirmBatchDelete.Set(false)
 	if len(a.scanJobs) == 0 && len(a.scanning.Peek()) == 0 {
 		return

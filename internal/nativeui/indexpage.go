@@ -106,18 +106,19 @@ func (a *App) startIndexUpdate(c *ui.Context) {
 
 // startIndexOp runs update work on a goroutine. Only one index job runs at a
 // time; callbacks are dropped after the window closes or a newer job starts,
-// and state refreshes automatically when the job succeeds.
+// and state refreshes automatically when the job finishes.
 func (a *App) startIndexOp(c *ui.Context, initial string, work func(report func(string)) error) {
 	if a.closed || a.indexBusy.Peek() {
 		return
 	}
+	ctx := a.rootContext(c)
 	a.indexGen++
 	gen := a.indexGen
 	a.indexBusy.Set(true)
 	a.indexError.Set("")
 	a.indexProgress.Set(initial)
 	report := func(text string) {
-		c.Post(func() {
+		ctx.Post(func() {
 			if a.closed || a.indexGen != gen {
 				return
 			}
@@ -126,18 +127,18 @@ func (a *App) startIndexOp(c *ui.Context, initial string, work func(report func(
 	}
 	go func() {
 		err := work(report)
-		c.Post(func() {
+		ctx.Post(func() {
 			if a.closed || a.indexGen != gen {
 				return
 			}
 			a.indexBusy.Set(false)
 			a.indexProgress.Set("")
+			a.reloadIndex()
 			if err != nil {
 				a.indexError.Set(err.Error())
 				return
 			}
 			a.indexError.Set("")
-			a.reloadIndex()
 		})
 	}()
 }

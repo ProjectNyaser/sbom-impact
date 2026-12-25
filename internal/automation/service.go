@@ -53,12 +53,27 @@ type Service struct {
 	st   *store.Store
 	opts Options
 
-	mu     sync.Mutex
-	status Status
+	mu             sync.Mutex
+	status         Status
+	errSeq         uint64
+	projectCount   int
+	scanChanges    uint64
+	updateChanges  uint64
+	lastNotifyKey  notifyKey
+	lastNotifySent bool
 	// lastUpdate and initialAttempts are only touched by the loop goroutine.
 	lastUpdate      time.Time
 	initialAttempts map[string]time.Time
 	wake            chan struct{}
+}
+
+type notifyKey struct {
+	projectCount  int
+	scanning      bool
+	updating      bool
+	lastError     string
+	scanChanges   uint64
+	updateChanges uint64
 }
 
 // New builds a Service with defaults filled in. Call Start to run it.
@@ -121,8 +136,7 @@ func (s *Service) Status() Status {
 
 func (s *Service) loop(ctx context.Context) {
 	s.lastUpdate = s.opts.Now()
-	s.ensureUsedEcosystems(ctx)
-	s.reconcile(ctx)
+	s.runCycle(ctx, false)
 	ticker := time.NewTicker(s.opts.Interval)
 	defer ticker.Stop()
 	for {
@@ -138,11 +152,16 @@ func (s *Service) loop(ctx context.Context) {
 }
 
 func (s *Service) tick(ctx context.Context) {
+	s.runCycle(ctx, true)
+}
+
+func (s *Service) runCycle(ctx context.Context, checkUpdate bool) {
 	if ctx.Err() != nil {
 		return
 	}
+	startErrSeq := s.errorSeqValue()
 	now := s.opts.Now()
-	if s.opts.UpdateInterval > 0 && now.Sub(s.lastUpdate) >= s.opts.UpdateInterval {
+	if checkUpdate && s.opts.UpdateInterval > 0 && now.Sub(s.lastUpdate) >= s.opts.UpdateInterval {
 		s.updateAll(ctx)
 	}
 	if ctx.Err() != nil {
@@ -153,6 +172,10 @@ func (s *Service) tick(ctx context.Context) {
 		return
 	}
 	s.reconcile(ctx)
+	if ctx.Err() == nil {
+		s.clearLastErrorIfUnchanged(startErrSeq)
+		s.notify()
+	}
 }
 
 // ensureUsedEcosystems downloads the OSV database for an ecosystem the first
@@ -162,6 +185,7 @@ func (s *Service) ensureUsedEcosystems(ctx context.Context) {
 	projects, err := s.st.ListProjects()
 	if err != nil {
 		s.opts.Logf("automation: list projects for initial download: %v", err)
+		s.recordError(err.Error())
 		return
 	}
 	now := s.opts.Now()
@@ -190,6 +214,7 @@ func (s *Service) ensureUsedEcosystems(ctx context.Context) {
 		s.status.Updating = false
 		if updateErr != nil {
 			s.status.LastError = updateErr.Error()
+			s.errSeq++
 		}
 		s.mu.Unlock()
 		if updateErr != nil {
@@ -216,13 +241,14 @@ func (s *Service) updateAll(ctx context.Context) {
 		changed = true
 		if err := s.opts.Update(id, nil); err != nil {
 			s.opts.Logf("automation: update %s failed: %v", id, err)
-			s.mu.Lock()
-			s.status.LastError = err.Error()
-			s.mu.Unlock()
+			s.recordError(err.Error())
 		}
 	}
 	s.mu.Lock()
 	s.status.Updating = false
+	if changed {
+		s.updateChanges++
+	}
 	s.mu.Unlock()
 	if changed {
 		s.notify()
@@ -235,14 +261,13 @@ func (s *Service) reconcile(ctx context.Context) {
 	projects, err := s.st.ListProjects()
 	if err != nil {
 		s.opts.Logf("automation: list projects: %v", err)
-		s.mu.Lock()
-		s.status.LastError = err.Error()
-		s.mu.Unlock()
+		s.recordError(err.Error())
 		s.notify()
 		return
 	}
 	s.mu.Lock()
 	s.status.LastCheck = s.opts.Now()
+	s.projectCount = len(projects)
 	s.mu.Unlock()
 	stamps := map[string]string{}
 	for _, p := range projects {
@@ -259,9 +284,7 @@ func (s *Service) reconcile(ctx context.Context) {
 		latestSource, latestOsv, ok, err := s.st.LatestSnapshotFingerprints(project.ID)
 		if err != nil {
 			s.opts.Logf("automation: read fingerprints for project %d: %v", project.ID, err)
-			s.mu.Lock()
-			s.status.LastError = err.Error()
-			s.mu.Unlock()
+			s.recordError(err.Error())
 			s.notify()
 			continue
 		}
@@ -279,6 +302,9 @@ func (s *Service) reconcile(ctx context.Context) {
 		s.status.LastScanAt = s.opts.Now()
 		if scanErr != nil {
 			s.status.LastError = scanErr.Error()
+			s.errSeq++
+		} else {
+			s.scanChanges++
 		}
 		s.mu.Unlock()
 		if scanErr != nil {
@@ -288,8 +314,46 @@ func (s *Service) reconcile(ctx context.Context) {
 	}
 }
 
+func (s *Service) recordError(message string) {
+	s.mu.Lock()
+	s.status.LastError = message
+	s.errSeq++
+	s.mu.Unlock()
+}
+
+func (s *Service) errorSeqValue() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.errSeq
+}
+
+func (s *Service) clearLastErrorIfUnchanged(seq uint64) {
+	s.mu.Lock()
+	if s.errSeq == seq {
+		s.status.LastError = ""
+	}
+	s.mu.Unlock()
+}
+
 func (s *Service) notify() {
-	if s.opts.Notify != nil {
-		s.opts.Notify()
+	s.mu.Lock()
+	key := notifyKey{
+		projectCount:  s.projectCount,
+		scanning:      s.status.Scanning,
+		updating:      s.status.Updating,
+		lastError:     s.status.LastError,
+		scanChanges:   s.scanChanges,
+		updateChanges: s.updateChanges,
+	}
+	if s.lastNotifySent && key == s.lastNotifyKey {
+		s.mu.Unlock()
+		return
+	}
+	s.lastNotifyKey = key
+	s.lastNotifySent = true
+	fn := s.opts.Notify
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
 	}
 }

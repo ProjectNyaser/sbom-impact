@@ -338,6 +338,14 @@ func (s *Store) CreateSnapshot(projectID int64, status string, componentsJSON []
 // fingerprints (lockfile hash and OSV data stamp) observed before the scan, so
 // the automation service can tell whether a rescan is needed.
 func (s *Store) CreateSnapshotWithFingerprint(projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string) (Snapshot, error) {
+	return insertSnapshot(s.db, projectID, status, componentsJSON, count, errMsg, sourceHash, osvStamp)
+}
+
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func insertSnapshot(exec sqlExecer, projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string) (Snapshot, error) {
 	if len(componentsJSON) == 0 {
 		componentsJSON = []byte("[]")
 	}
@@ -346,7 +354,7 @@ func (s *Store) CreateSnapshotWithFingerprint(projectID int64, status string, co
 	if errMsg != nil {
 		errValue = *errMsg
 	}
-	res, err := s.db.Exec(
+	res, err := exec.Exec(
 		"INSERT INTO snapshots (project_id, scanned_at, status, component_count, components_json, error, source_hash, osv_stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 		projectID, scannedAt, status, count, string(componentsJSON), errValue, sourceHash, osvStamp,
 	)
@@ -368,6 +376,27 @@ func (s *Store) CreateSnapshotWithFingerprint(projectID int64, status string, co
 		SourceHash:     sourceHash,
 		OsvStamp:       osvStamp,
 	}, nil
+}
+
+// SaveSnapshotWithHits inserts a snapshot and its vulnerability hits in one
+// transaction; any insert failure rolls back both.
+func (s *Store) SaveSnapshotWithHits(projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string, hits []HitInput) (Snapshot, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer tx.Rollback()
+	snapshot, err := insertSnapshot(tx, projectID, status, componentsJSON, count, errMsg, sourceHash, osvStamp)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if err := insertHits(tx, snapshot.ID, hits); err != nil {
+		return Snapshot{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Snapshot{}, err
+	}
+	return snapshot, nil
 }
 
 // LatestSnapshotFingerprints returns the fingerprints stored with the project's
@@ -442,20 +471,8 @@ func (s *Store) AddHits(snapshotID int64, hits []HitInput) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO vulnerability_hits
-		(snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
+	if err := insertHits(tx, snapshotID, hits); err != nil {
 		return 0, err
-	}
-	defer stmt.Close()
-	for _, hit := range hits {
-		if _, err := stmt.Exec(
-			snapshotID, hit.ComponentName, hit.ComponentVersion, hit.Ecosystem, hit.OsvID,
-			nullable(hit.Summary), nullable(hit.Severity), nullable(hit.FixedVersion), nullable(hit.OsvURL),
-		); err != nil {
-			return 0, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -463,10 +480,34 @@ func (s *Store) AddHits(snapshotID int64, hits []HitInput) (int, error) {
 	return len(hits), nil
 }
 
+func insertHits(tx *sql.Tx, snapshotID int64, hits []HitInput) error {
+	if len(hits) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`INSERT INTO vulnerability_hits
+		(snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, hit := range hits {
+		if _, err := stmt.Exec(
+			snapshotID, hit.ComponentName, hit.ComponentVersion, hit.Ecosystem, hit.OsvID,
+			nullable(hit.Summary), nullable(hit.Severity), nullable(hit.FixedVersion), nullable(hit.OsvURL),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LatestSnapshotIDs returns each project's newest successful snapshot ID.
 func (s *Store) LatestSnapshotIDs(projectID *int64) (map[int64]int64, error) {
 	rows, err := s.db.Query(`
 		SELECT s.project_id, MAX(s.id) AS sid FROM snapshots s
 		JOIN projects p ON p.id = s.project_id
+		WHERE s.status = 'success'
 		GROUP BY s.project_id`)
 	if err != nil {
 		return nil, err

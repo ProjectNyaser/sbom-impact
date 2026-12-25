@@ -100,7 +100,7 @@ func UpdateEcosystem(ecosystemID string, opts UpdateOptions) (UpdateResult, erro
 	}
 	client := opts.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultUpdateHTTPClient()
 	}
 
 	if opts.Force || !dataUsable(dataPath) {
@@ -113,6 +113,12 @@ func UpdateEcosystem(ecosystemID string, opts UpdateOptions) (UpdateResult, erro
 		}
 	}
 	return syncFromCSV(ecosystemID, dataPath, fullDiff, opts, out, client, now, started)
+}
+
+func defaultUpdateHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 2 * time.Minute
+	return &http.Client{Transport: transport, Timeout: 30 * time.Minute}
 }
 
 func roundSeconds(d time.Duration) float64 {
@@ -390,7 +396,7 @@ func fullDiffDue(dataPath string, now time.Time) bool {
 
 func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer, client *http.Client, now time.Time, started time.Time) (UpdateResult, error) {
 	eco := ecosystem.Get(ecosystemID)
-	_, remote, csvRes, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
+	_, remote, _, err := fetchCompleteCSV(ecosystemID, opts.BaseURL, client)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -439,12 +445,6 @@ func fullUpdate(ecosystemID, dataPath string, opts UpdateOptions, out io.Writer,
 			{"entry_count", strconv.Itoa(entryCount)},
 			{"package_count", strconv.Itoa(packages)},
 			{FullDiffKey, now.UTC().Format(time.RFC3339)},
-		}
-		if csvRes.ETag != "" {
-			meta = append(meta, [2]string{CSVETagKey, csvRes.ETag})
-		}
-		if csvRes.LastModified != "" {
-			meta = append(meta, [2]string{CSVLastModifiedKey, csvRes.LastModified})
 		}
 		return meta
 	}
@@ -537,7 +537,13 @@ func importAllZip(db *sql.DB, ecosystemID, zipPath string, remote map[string]str
 		if rowsErr != nil {
 			return 0, 0, 0, 0, rowsErr
 		}
-		if _, err := recStmt.Exec(osvID, remote[osvID]); err != nil {
+		modified, _ := record["modified"].(string)
+		if strings.TrimSpace(modified) == "" {
+			modified = remote[osvID]
+		} else {
+			modified = strings.TrimSpace(modified)
+		}
+		if _, err := recStmt.Exec(osvID, modified); err != nil {
 			return 0, 0, 0, 0, err
 		}
 		records++

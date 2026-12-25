@@ -113,6 +113,7 @@ func (a *App) startBatchScan(c *ui.Context) {
 	if len(targets) == 0 {
 		return
 	}
+	ctx := a.rootContext(c)
 	a.batchGen++
 	gen := a.batchGen
 	a.batchScanning.Set(true)
@@ -121,7 +122,7 @@ func (a *App) startBatchScan(c *ui.Context) {
 		for i, target := range targets {
 			id, name := target.id, target.name
 			index := i
-			c.Post(func() {
+			ctx.Post(func() {
 				if a.closed || a.batchGen != gen {
 					return
 				}
@@ -130,7 +131,7 @@ func (a *App) startBatchScan(c *ui.Context) {
 				a.batchProgress.Set(fmt.Sprintf("正在扫描 %d/%d：%s", index+1, len(targets), name))
 			})
 			result, err := a.scanFn(id)
-			c.Post(func() {
+			ctx.Post(func() {
 				if a.closed || a.batchGen != gen {
 					return
 				}
@@ -142,12 +143,12 @@ func (a *App) startBatchScan(c *ui.Context) {
 				}
 				a.reloadProjects()
 				a.reloadReport(a.currentFilters())
-				if a.snapProject.Peek() == projectIDString(id) {
+				if a.snapView.Peek() && a.snapProject.Peek() == projectIDString(id) {
 					a.reloadSnapshots()
 				}
 			})
 		}
-		c.Post(func() {
+		ctx.Post(func() {
 			if a.closed || a.batchGen != gen {
 				return
 			}

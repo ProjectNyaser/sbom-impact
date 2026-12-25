@@ -38,6 +38,27 @@ func TestAutomationStatusText(t *testing.T) {
 	}
 }
 
+func TestAutomationNotifyReloadsSnapshotsOnlyWhenVisible(t *testing.T) {
+	app := setupNative(t)
+	app.AttachAutomation(automation.New(app.st, automation.Options{}), 10*time.Second, 0)
+	// A missing selected project makes reloadSnapshots set snapMissing=true,
+	// giving the test an observable marker for whether the reload ran.
+	app.snapProject.Set("999")
+	app.snapView.Set(false)
+	tt := ui.NewTester(app.View, 1280, 820)
+	tt.Frame()
+
+	app.AutomationNotify()
+	waitFor(t, tt, "automation notification", func() bool { return app.autoStatus.Peek() != "" })
+	if app.snapMissing.Peek() {
+		t.Fatal("hidden snapshot view was reloaded")
+	}
+
+	app.snapView.Set(true)
+	app.AutomationNotify()
+	waitFor(t, tt, "visible snapshot reload", func() bool { return app.snapMissing.Peek() })
+}
+
 func TestHeaderShowsAutomationStatus(t *testing.T) {
 	app := setupNative(t)
 	svc := automation.New(app.st, automation.Options{})
