@@ -672,8 +672,8 @@ func TestNativeMaliciousPackageReport(t *testing.T) {
 	}
 	waitFor(t, tt, "malicious package report", func() bool {
 		return tt.HasText("MAL-test-evil-pkg") &&
-			tt.HasText("恶意包") &&
-			tt.HasText("恶意包 1") &&
+			tt.HasText("恶意") &&
+			tt.HasText("恶意 1") &&
 			tt.HasText("无修复版本（建议移除）")
 	})
 	if err := tt.Click("详情"); err != nil {

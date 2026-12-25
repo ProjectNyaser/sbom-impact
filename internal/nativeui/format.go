@@ -26,7 +26,7 @@ func severityKey(v string) string {
 func severityLabel(v string) string {
 	switch severityKey(v) {
 	case "malicious":
-		return "恶意包"
+		return "恶意"
 	case "critical":
 		return "严重"
 	case "high":
