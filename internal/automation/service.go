@@ -55,8 +55,10 @@ type Service struct {
 
 	mu     sync.Mutex
 	status Status
-	// lastUpdate is only touched by the loop goroutine.
-	lastUpdate time.Time
+	// lastUpdate and initialAttempts are only touched by the loop goroutine.
+	lastUpdate      time.Time
+	initialAttempts map[string]time.Time
+	wake            chan struct{}
 }
 
 // New builds a Service with defaults filled in. Call Start to run it.
@@ -87,7 +89,21 @@ func New(st *store.Store, opts Options) *Service {
 			return err
 		}
 	}
-	return &Service{st: st, opts: opts}
+	return &Service{
+		st:              st,
+		opts:            opts,
+		initialAttempts: map[string]time.Time{},
+		wake:            make(chan struct{}, 1),
+	}
+}
+
+// Trigger asks the loop to check projects and ecosystems soon instead of
+// waiting for the next poll tick. It is safe to call from any goroutine.
+func (s *Service) Trigger() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Start launches the loop goroutine and returns immediately. The loop stops
@@ -105,6 +121,7 @@ func (s *Service) Status() Status {
 
 func (s *Service) loop(ctx context.Context) {
 	s.lastUpdate = s.opts.Now()
+	s.ensureUsedEcosystems(ctx)
 	s.reconcile(ctx)
 	ticker := time.NewTicker(s.opts.Interval)
 	defer ticker.Stop()
@@ -112,6 +129,8 @@ func (s *Service) loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.wake:
+			s.tick(ctx)
 		case <-ticker.C:
 			s.tick(ctx)
 		}
@@ -129,7 +148,54 @@ func (s *Service) tick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	s.ensureUsedEcosystems(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	s.reconcile(ctx)
+}
+
+// ensureUsedEcosystems downloads the OSV database for an ecosystem the first
+// time a project using it exists. Missing ecosystems are attempted at most once
+// per hour so a failed download does not hammer the network on every tick.
+func (s *Service) ensureUsedEcosystems(ctx context.Context) {
+	projects, err := s.st.ListProjects()
+	if err != nil {
+		s.opts.Logf("automation: list projects for initial download: %v", err)
+		return
+	}
+	now := s.opts.Now()
+	seen := map[string]bool{}
+	for _, p := range projects {
+		if ctx.Err() != nil {
+			return
+		}
+		id := p.Ecosystem
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if osv.DataAvailable(id) {
+			continue
+		}
+		if last, ok := s.initialAttempts[id]; ok && now.Sub(last) < time.Hour {
+			continue
+		}
+		s.initialAttempts[id] = now
+		s.mu.Lock()
+		s.status.Updating = true
+		s.mu.Unlock()
+		updateErr := s.opts.Update(id, nil)
+		s.mu.Lock()
+		s.status.Updating = false
+		if updateErr != nil {
+			s.status.LastError = updateErr.Error()
+		}
+		s.mu.Unlock()
+		if updateErr != nil {
+			s.opts.Logf("automation: initial download %s failed: %v", id, updateErr)
+		}
+	}
 }
 
 // updateAll syncs every ecosystem that already has a readable local OSV

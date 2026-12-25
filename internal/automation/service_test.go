@@ -164,21 +164,26 @@ func lockContent(version string) string {
 
 // writeOsvData creates a minimal readable single-file OSV database
 // (format_version 3) for one ecosystem in dir.
-func writeOsvData(t *testing.T, dir, ecoID string) {
-	t.Helper()
+func writeOsvDataErr(dir, ecoID string) error {
 	path := filepath.Join(dir, ecoID+".sqlite")
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer db.Close()
-	if _, err := db.Exec(`
+	_, err = db.Exec(`
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE records (id TEXT PRIMARY KEY, modified TEXT NOT NULL);
 CREATE TABLE vulns (pkg TEXT NOT NULL, osv_id TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (pkg, osv_id)) WITHOUT ROWID;
 INSERT INTO meta (key, value) VALUES ('format_version', '3');
 INSERT INTO records (id, modified) VALUES ('GHSA-test', '2026-01-01T00:00:00Z');
-`); err != nil {
+`)
+	return err
+}
+
+func writeOsvData(t *testing.T, dir, ecoID string) {
+	t.Helper()
+	if err := writeOsvDataErr(dir, ecoID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -459,6 +464,73 @@ func TestServiceScanErrorContinuesWithNextProject(t *testing.T) {
 	}
 	if fake.scanCount(a.ID) < 1 {
 		t.Fatalf("failing project was never attempted: %d", fake.scanCount(a.ID))
+	}
+}
+
+func TestServiceDownloadsOnlyUsedEcosystemsOnDemand(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+	npm := newNpmProject(t, st, "a", lockContent("4.17.20"))
+
+	var mu sync.Mutex
+	var updates []string
+	update := func(id string, progress func(string)) error {
+		mu.Lock()
+		updates = append(updates, id)
+		mu.Unlock()
+		return writeOsvDataErr(osvDir, id)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval:       time.Hour,
+		UpdateInterval: time.Hour,
+		Scan:           fake.scan(st),
+		Update:         update,
+		Notify:         fake.notify,
+		Now:            clock.Now,
+		Logf:           fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "npm download and scan", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(updates) == 1 && updates[0] == "npm" && fake.scanCount(npm.ID) == 1
+	})
+	settle(testInterval)
+	mu.Lock()
+	got := append([]string(nil), updates...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "npm" {
+		t.Fatalf("initial downloads = %v, want only npm", got)
+	}
+
+	// Adding a project of another ecosystem and nudging the service downloads
+	// only that ecosystem, not all 16.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "requirements.txt"), []byte("flask==3.0.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pypi, err := st.CreateProject("pypi-app", dir, "pypi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Trigger()
+	waitFor(t, "pypi download and scan", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(updates) == 2 && updates[1] == "pypi" && fake.scanCount(pypi.ID) == 1
+	})
+	settle(testInterval)
+	mu.Lock()
+	got = append([]string(nil), updates...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != "npm" || got[1] != "pypi" {
+		t.Fatalf("on-demand downloads = %v, want [npm pypi]", got)
 	}
 }
 

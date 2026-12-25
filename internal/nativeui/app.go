@@ -322,6 +322,12 @@ func (a *App) addProject() {
 	a.formDetectHint.Set("")
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
+	a.autoMu.Lock()
+	svc := a.auto
+	a.autoMu.Unlock()
+	if svc != nil {
+		svc.Trigger()
+	}
 	ui.Current().Toast("已添加项目")
 }
 

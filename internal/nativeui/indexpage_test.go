@@ -41,10 +41,10 @@ func TestNativeProjectEmptyDataHintJumpsToLibrary(t *testing.T) {
 	}
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-	if !tt.HasText("本地 OSV 漏洞库尚未准备") || !tt.HasText("首次下载 16 个内置生态的漏洞数据约 320 MB") || !tt.HasText("一键下载漏洞数据（约 320 MB）") {
+	if !tt.HasText("本地 OSV 漏洞库尚未准备") || !tt.HasText("添加项目后会自动下载该项目生态的漏洞库") || !tt.HasText("下载全部 16 个生态（约 320 MB）") {
 		t.Fatalf("empty data hint missing: %q", tt.Texts())
 	}
-	if err := tt.Click("一键下载漏洞数据"); err != nil {
+	if err := tt.Click("下载全部漏洞数据"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

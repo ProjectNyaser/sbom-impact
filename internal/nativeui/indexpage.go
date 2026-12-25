@@ -152,7 +152,7 @@ func (a *App) indexPane(c *ui.Context) {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.End), s.Wrap(true)).Children(func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(320), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text("漏洞库").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-				ui.Text("每个内置生态一个本地 OSV SQLite 文件；首次全量下载 16 个生态约 320 MB，之后默认增量更新，不提供勾选启用。").Style(mutedStyle)
+				ui.Text("每个内置生态一个本地 OSV SQLite 文件；添加项目时自动下载对应生态，首次全量下载全部 16 个约 320 MB，之后默认增量更新，不提供勾选启用。").Style(mutedStyle)
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.PrimaryButton("一键更新").Disabled(func() bool { return a.indexBusy.Get() }).OnClick(func() {
