@@ -35,6 +35,7 @@ var (
 	cardStyle    = s.Of(s.Width(s.Fill), s.Padding(12), s.Gap(8), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
 	listCard     = s.Of(cardStyle, s.Grow(1), s.MinHeight(0))
 	statCard     = s.Of(s.Padding(10, 12), s.Gap(2), s.MinWidth(150), s.Grow(1), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
+	summaryStrip = s.Of(s.Width(s.Fill), s.Padding(12, 16), s.Background(s.Palette.Surface), s.BorderWidth(themeBorderWidth), s.BorderColor(s.Palette.Border), s.Radius(themeRadius))
 	mutedStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	fieldStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	detailStyle  = s.Of(s.Width(s.Fill), s.Padding(10), s.Gap(4), s.Background(s.Palette.Background), s.Radius(themeRadius))
@@ -45,6 +46,13 @@ var (
 func field(label string, build func()) {
 	ui.Column().Style(s.Gap(3)).Children(func() {
 		ui.Text(label + "：").Style(fieldStyle)
+		build()
+	})
+}
+
+func filterControl(label string, build func()) {
+	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(fieldStyle)
 		build()
 	})
 }
@@ -309,39 +317,41 @@ func (a *App) reportPane(c *ui.Context) {
 
 		paneHeading("影响面报告", "汇总各项目最新快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。")
 
-		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
-			summaryCard("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最新快照中有漏洞命中的项目")
-			summaryCard("受影响组件", func() string { return strconv.Itoa(a.reportData.Get().Summary.Components) }, "有漏洞命中的去重组件（项目 + 名称 + 版本）")
-			summaryCard("漏洞数", func() string { return strconv.Itoa(a.reportData.Get().Summary.Vulnerabilities) }, "按 OSV ID 去重")
-			ui.Column().Style(statCard).Children(func() {
-				ui.Text("按严重级别").Style(fieldStyle)
-				ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-					ui.For(func() []severityCount {
-						return severityBreakdown(a.reportData.Get().Summary.BySeverity)
-					}, func(sc severityCount) string { return sc.Key }, func(sc severityCount) {
-						ui.Badge(fmt.Sprintf("%s %d", severityLabel(sc.Key), sc.Count)).
-							Style(s.Background(s.Palette.Background), s.TextColor(severityColor(sc.Key)))
+		ui.Column().Style(summaryStrip).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(24), s.Wrap(true), s.Align(s.Start)).Children(func() {
+				summaryMetric("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最新快照中有漏洞命中的项目")
+				summaryMetric("受影响组件", func() string { return strconv.Itoa(a.reportData.Get().Summary.Components) }, "有漏洞命中的去重组件（项目 + 名称 + 版本）")
+				summaryMetric("漏洞数", func() string { return strconv.Itoa(a.reportData.Get().Summary.Vulnerabilities) }, "按 OSV ID 去重")
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(220)).Children(func() {
+					ui.Text("按严重级别").Style(fieldStyle)
+					ui.Row().Style(s.Gap(12), s.Wrap(true), s.Align(s.Center), s.MinHeight(26)).Children(func() {
+						ui.For(func() []severityCount {
+							return severityBreakdown(a.reportData.Get().Summary.BySeverity)
+						}, func(sc severityCount) string { return sc.Key }, func(sc severityCount) {
+							ui.Text(fmt.Sprintf("%s %d", severityLabel(sc.Key), sc.Count)).
+								Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(severityColor(sc.Key)))
+						})
 					})
+					ui.Text("严重 → 低危的漏洞数").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 		})
 
-		ui.Column().Style(cardStyle).Children(func() {
-			ui.Row().Style(s.Gap(12), s.Wrap(true), s.Align(s.End)).Children(func() {
-				field("项目", func() {
-					ui.SelectNamed(a.filterProject, a.projectIDOptions, a.projectNameByID).Label("项目筛选")
-				})
-				field("严重级别", func() {
-					ui.SelectNamed(a.filterSeverity, severityOptions(), severityOptionName).Label("严重级别")
-				})
-				field("漏洞 ID", func() {
-					ui.TextInput(a.filterOSV).Placeholder("精确匹配，如 GHSA-xxxx").Label("漏洞 ID").Style(s.Width(220))
-				})
-				field("组件名", func() {
-					ui.TextInput(a.filterComponent).Placeholder("精确匹配，如 vue").Label("组件名").Style(s.Width(180))
-				})
-				ui.Button("重置筛选").OnClick(a.resetFilters)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			filterControl("项目：", func() {
+				ui.SelectNamed(a.filterProject, a.projectIDOptions, a.projectNameByID).Label("项目筛选").Style(s.Width(130), s.Height(32))
 			})
+			filterControl("严重级别：", func() {
+				ui.SelectNamed(a.filterSeverity, severityOptions(), severityOptionName).Label("严重级别").Style(s.Width(140), s.Height(32))
+			})
+			filterControl("漏洞 ID：", func() {
+				ui.TextInput(a.filterOSV).Placeholder("精确匹配，如 GHSA-xxxx").Label("漏洞 ID").Style(s.Width(210), s.Height(32))
+			})
+			filterControl("组件名：", func() {
+				ui.TextInput(a.filterComponent).Placeholder("精确匹配，如 vue").Label("组件名").Style(s.Width(170), s.Height(32))
+			})
+			ui.Spacer()
+			ui.Button("重置筛选").Style(s.Height(32)).OnClick(a.resetFilters)
 		})
 
 		ui.Show(func() bool { return a.reportError.Get() != "" }, func() {
@@ -354,29 +364,34 @@ func (a *App) reportPane(c *ui.Context) {
 				ui.Text("请调整筛选条件；若尚未扫描，请先在项目列表页添加项目并点击「扫描」。").Style(mutedStyle)
 			})
 		}, func() {
-			ui.List(func() []report.Item { return a.reportData.Get().Items },
-				func(item report.Item) string { return item.OsvID },
-				func(item report.Item, _ ui.ListRow) { a.vulnCard(item) },
-			).
-				Style(s.Grow(1), s.MinHeight(0)).
-				RowStyle(s.Of(s.Padding(0, 0, 8, 0))).
-				EstimatedRowHeight(112).
-				Label("漏洞列表")
+			ui.Column().Style(listCard).Children(func() {
+				ui.List(func() []report.Item { return a.reportData.Get().Items },
+					func(item report.Item) string { return item.OsvID },
+					func(item report.Item, _ ui.ListRow) { a.vulnCard(item) },
+				).
+					Style(s.Grow(1), s.MinHeight(0)).
+					RowStyle(s.Of(s.Padding(0, 0, 0, 0))).
+					EstimatedRowHeight(72).
+					Label("漏洞列表")
+			})
 		})
 	})
 }
 
-func summaryCard(label string, value func() string, hint string) {
-	ui.Column().Style(statCard).Children(func() {
+func summaryMetric(label string, value func() string, hint string) {
+	ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(150)).Children(func() {
 		ui.Text(label).Style(fieldStyle)
-		ui.Text(value).Style(s.FontSize(20), s.FontWeight(s.Bold))
+		ui.Text(value).Style(s.FontSize(22), s.FontWeight(s.Bold))
 		ui.Text(hint).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
 func (a *App) vulnCard(item report.Item) {
 	expanded := func() bool { return a.expanded.Get() == item.OsvID }
-	ui.Column().Style(cardStyle).Children(func() {
+	ui.Column().Style(
+		s.Width(s.Fill), s.Padding(8, 4), s.Gap(4),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
+	).Children(func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Badge(severityLabel(deref(item.Severity))).
 				Style(s.Background(s.Palette.Background), s.TextColor(severityColor(deref(item.Severity))))
