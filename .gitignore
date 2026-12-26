@@ -5,7 +5,6 @@
 
 # 构建产物
 /bin/
-/rsrc_windows_amd64.syso
 
 # 本地代理工作树
 .hana/
