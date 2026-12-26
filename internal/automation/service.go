@@ -22,8 +22,8 @@ type Options struct {
 	Interval time.Duration
 	// UpdateInterval is the automatic OSV update period; <= 0 disables it.
 	UpdateInterval time.Duration
-	// Scan rescans one project; nil means service.ScanProject(st, id).
-	Scan func(id int64) (service.ScanResult, error)
+	// Scan rescans one ecosystem of a project; nil means service.ScanProjectEcosystem.
+	Scan func(id int64, ecosystemID string) (service.ScanResult, error)
 	// Update syncs one ecosystem's OSV database; nil means
 	// osv.UpdateEcosystem(id, osv.UpdateOptions{Progress: ...}).
 	Update func(id string, progress func(string)) error
@@ -88,8 +88,8 @@ func New(st *store.Store, opts Options) *Service {
 		opts.Logf = log.Printf
 	}
 	if opts.Scan == nil {
-		opts.Scan = func(id int64) (service.ScanResult, error) {
-			return service.ScanProject(st, id)
+		opts.Scan = func(id int64, ecosystemID string) (service.ScanResult, error) {
+			return service.ScanProjectEcosystem(st, id, ecosystemID)
 		}
 	}
 	if opts.Update == nil {
@@ -194,31 +194,35 @@ func (s *Service) ensureUsedEcosystems(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		id := p.Ecosystem
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		if osv.DataAvailable(id) {
-			continue
-		}
-		if last, ok := s.initialAttempts[id]; ok && now.Sub(last) < time.Hour {
-			continue
-		}
-		s.initialAttempts[id] = now
-		s.mu.Lock()
-		s.status.Updating = true
-		s.mu.Unlock()
-		updateErr := s.opts.Update(id, nil)
-		s.mu.Lock()
-		s.status.Updating = false
-		if updateErr != nil {
-			s.status.LastError = updateErr.Error()
-			s.errSeq++
-		}
-		s.mu.Unlock()
-		if updateErr != nil {
-			s.opts.Logf("automation: initial download %s failed: %v", id, updateErr)
+		for _, id := range p.Ecosystems {
+			if ctx.Err() != nil {
+				return
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if osv.DataAvailable(id) {
+				continue
+			}
+			if last, ok := s.initialAttempts[id]; ok && now.Sub(last) < time.Hour {
+				continue
+			}
+			s.initialAttempts[id] = now
+			s.mu.Lock()
+			s.status.Updating = true
+			s.mu.Unlock()
+			updateErr := s.opts.Update(id, nil)
+			s.mu.Lock()
+			s.status.Updating = false
+			if updateErr != nil {
+				s.status.LastError = updateErr.Error()
+				s.errSeq++
+			}
+			s.mu.Unlock()
+			if updateErr != nil {
+				s.opts.Logf("automation: initial download %s failed: %v", id, updateErr)
+			}
 		}
 	}
 }
@@ -255,9 +259,9 @@ func (s *Service) updateAll(ctx context.Context) {
 	}
 }
 
-// reconcile rescans every project whose lockfile hash or OSV data stamp differs
-// from its latest scan attempt. Failed scans store their fingerprints too, so a
-// project that keeps failing is retried only when its inputs change.
+// reconcile rescans every ecosystem whose lockfile hash or OSV data stamp
+// differs from its latest scan attempt. Failed scans store their fingerprints
+// per ecosystem, so unchanged failing ecosystems are not retried every tick.
 func (s *Service) reconcile(ctx context.Context) {
 	projects, err := s.st.ListProjects()
 	if err != nil {
@@ -275,43 +279,55 @@ func (s *Service) reconcile(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		project := store.Project{ID: p.ID, Name: p.Name, Path: p.Path, Ecosystem: p.Ecosystem, CreatedAt: p.CreatedAt}
-		osvStamp, cached := stamps[project.Ecosystem]
-		if !cached {
-			osvStamp = osv.DataStamp(project.Ecosystem)
-			stamps[project.Ecosystem] = osvStamp
-		}
-		sourceHash := service.LockfileHash(project)
-		latestSource, latestOsv, ok, err := s.st.ProjectScanFingerprint(project.ID)
+		project := store.Project{ID: p.ID, Name: p.Name, Path: p.Path, CreatedAt: p.CreatedAt}
+		states, err := s.st.ListProjectEcosystems(p.ID)
 		if err != nil {
-			s.opts.Logf("automation: read fingerprints for project %d: %v", project.ID, err)
+			s.opts.Logf("automation: list ecosystems for project %d: %v", p.ID, err)
 			s.recordError(err.Error())
+			continue
+		}
+		for _, state := range states {
+			if ctx.Err() != nil {
+				return
+			}
+			ecosystemID := state.Ecosystem
+			osvStamp, cached := stamps[ecosystemID]
+			if !cached {
+				osvStamp = osv.DataStamp(ecosystemID)
+				stamps[ecosystemID] = osvStamp
+			}
+			sourceHash := service.LockfileHash(project, ecosystemID)
+			latestSource, latestOsv, ok, err := s.st.ProjectScanFingerprint(project.ID, ecosystemID)
+			if err != nil {
+				s.opts.Logf("automation: read fingerprints for project %d (%s): %v", project.ID, ecosystemID, err)
+				s.recordError(err.Error())
+				s.notify()
+				continue
+			}
+			if ok && latestSource == sourceHash && latestOsv == osvStamp {
+				continue
+			}
+			s.mu.Lock()
+			s.status.Scanning = true
+			s.status.LastScanProjectID = project.ID
+			s.status.LastScanProject = project.Name
+			s.mu.Unlock()
+			_, scanErr := s.opts.Scan(project.ID, ecosystemID)
+			s.mu.Lock()
+			s.status.Scanning = false
+			s.status.LastScanAt = s.opts.Now()
+			if scanErr != nil {
+				s.status.LastError = scanErr.Error()
+				s.errSeq++
+			} else {
+				s.scanChanges++
+			}
+			s.mu.Unlock()
+			if scanErr != nil {
+				s.opts.Logf("automation: scan project %d (%s) ecosystem %s failed: %v", project.ID, project.Name, ecosystemID, scanErr)
+			}
 			s.notify()
-			continue
 		}
-		if ok && latestSource == sourceHash && latestOsv == osvStamp {
-			continue
-		}
-		s.mu.Lock()
-		s.status.Scanning = true
-		s.status.LastScanProjectID = project.ID
-		s.status.LastScanProject = project.Name
-		s.mu.Unlock()
-		_, scanErr := s.opts.Scan(project.ID)
-		s.mu.Lock()
-		s.status.Scanning = false
-		s.status.LastScanAt = s.opts.Now()
-		if scanErr != nil {
-			s.status.LastError = scanErr.Error()
-			s.errSeq++
-		} else {
-			s.scanChanges++
-		}
-		s.mu.Unlock()
-		if scanErr != nil {
-			s.opts.Logf("automation: scan project %d (%s) failed: %v", project.ID, project.Name, scanErr)
-		}
-		s.notify()
 	}
 }
 

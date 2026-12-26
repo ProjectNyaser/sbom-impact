@@ -267,7 +267,7 @@ func TestNativeAddScanReportDelete(t *testing.T) {
 	}
 }
 
-func TestNativeSelectEcosystemAndFailedScan(t *testing.T) {
+func TestNativeFailedScanShowsAggregateState(t *testing.T) {
 	app := setupNative(t)
 	pypiDir := writeNativePypiProject(t, "flask>=3.0\n")
 	tt := ui.NewTester(app.View, 1280, 820)
@@ -493,7 +493,7 @@ func TestNativeProjectsListVirtualizes(t *testing.T) {
 	const total = 400
 	for i := 0; i < total; i++ {
 		name := fmt.Sprintf("proj-%04d", i)
-		if _, err := app.st.CreateProject(name, `C:\virtual\`+name, "npm"); err != nil {
+		if _, err := app.st.CreateProject(name, `C:\virtual\`+name, []string{"npm"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -633,7 +633,7 @@ func TestNativeMaliciousPackageReport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	p, err := service.CreateProject(app.st, service.CreateInput{Name: "evil-demo", Path: dir, Ecosystem: "npm"})
+	p, err := service.CreateProject(app.st, service.CreateInput{Name: "evil-demo", Path: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,28 +9,12 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"sbom-impact/internal/ecosystem"
 	"sbom-impact/internal/osv"
 	"sbom-impact/internal/report"
 	"sbom-impact/internal/store"
 )
 
 const filterDebounce = 300 * time.Millisecond
-
-func candidateOptions(candidates []ecosystem.Detection) []string {
-	options := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		options = append(options, candidate.ID)
-	}
-	return options
-}
-
-func ecosystemDisplayName(id string) string {
-	if eco := ecosystem.Get(id); eco != nil {
-		return eco.Name()
-	}
-	return id
-}
 
 var (
 	pageStyle    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background))
@@ -175,29 +159,22 @@ func (a *App) projectsPane(c *ui.Context) {
 								OnClick(func() { a.startPickDir(c) })
 						})
 					})
-					field("生态", func() {
-						ui.Show(func() bool { return len(a.formCandidates.Get()) == 1 }, func() {
-							ui.Text(func() string {
-								candidates := a.formCandidates.Get()
-								if len(candidates) != 1 {
-									return ""
-								}
-								return fmt.Sprintf("%s（%s）", ecosystemDisplayName(candidates[0].ID), candidates[0].ID)
-							})
-						})
-						ui.Show(func() bool { return len(a.formCandidates.Get()) > 1 }, func() {
-							ui.SelectNamed(a.formEcosystem, func() []string {
-								return candidateOptions(a.formCandidates.Peek())
-							}, ecosystemDisplayName).Label("生态")
-						})
-						ui.Show(func() bool { return len(a.formCandidates.Get()) == 0 }, func() {
-							ui.Text("未识别").Style(mutedStyle)
-						})
+					field("接入生态", func() {
+						ui.Text(func() string {
+							candidates := a.formCandidates.Get()
+							if len(candidates) == 0 {
+								return "未识别"
+							}
+							parts := make([]string, 0, len(candidates))
+							for _, candidate := range candidates {
+								parts = append(parts, candidate.ID)
+							}
+							return strings.Join(parts, "、")
+						}).Style(mutedStyle)
 					})
 					ui.PrimaryButton("添加项目").
 						Disabled(func() bool {
-							return strings.TrimSpace(a.formPath.Get()) == "" ||
-								len(a.formCandidates.Get()) == 0 || a.formEcosystem.Get() == ""
+							return strings.TrimSpace(a.formPath.Get()) == "" || len(a.formCandidates.Get()) == 0
 						}).
 						OnClick(a.addProject)
 				})
@@ -240,7 +217,9 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			a.projectSelectButton(p)
 			ui.Text(p.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-			ui.Badge(p.Ecosystem)
+			for _, ecosystemID := range p.Ecosystems {
+				ui.Badge(ecosystemID)
+			}
 			ui.Text(shortenMiddle(p.Path, 48)).
 				Style(pathText, s.Grow(1), s.SingleLine(true)).
 				Tooltip(p.Path)

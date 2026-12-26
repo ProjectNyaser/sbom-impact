@@ -49,7 +49,7 @@ func TestAutomationNotifyReloadsProjectsAndReport(t *testing.T) {
 	}
 
 	// A project scanned outside the UI shows up after the automation notify.
-	project, err := service.CreateProject(app.st, service.CreateInput{Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	project, err := service.CreateProject(app.st, service.CreateInput{Path: writeNativeNpmProject(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

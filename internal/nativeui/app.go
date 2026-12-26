@@ -44,7 +44,6 @@ type App struct {
 	projectsError  *ui.Signal[string]
 	formName       *ui.Signal[string]
 	formPath       *ui.Signal[string]
-	formEcosystem  *ui.Signal[string]
 	formCandidates *ui.Signal[[]ecosystem.Detection]
 	formError      *ui.Signal[string]
 	formDetectHint *ui.Signal[string]
@@ -118,7 +117,6 @@ func New(st *store.Store) *App {
 		projectsError:      ui.NewSignal(""),
 		formName:           ui.NewSignal(""),
 		formPath:           ui.NewSignal(""),
-		formEcosystem:      ui.NewSignal(""),
 		formCandidates:     ui.NewSignalFunc([]ecosystem.Detection{}, func(a, b []ecosystem.Detection) bool { return slices.Equal(a, b) }),
 		formError:          ui.NewSignal(""),
 		formDetectHint:     ui.NewSignal(""),
@@ -247,14 +245,13 @@ func (a *App) addProject() {
 		a.formError.Set("请填写本地项目路径")
 		return
 	}
-	if len(a.formCandidates.Peek()) == 0 || a.formEcosystem.Peek() == "" {
+	if len(a.formCandidates.Peek()) == 0 {
 		a.formError.Set("未找到支持的依赖声明文件，无法扫描")
 		return
 	}
 	_, err := service.CreateProject(a.st, service.CreateInput{
-		Name:      a.formName.Peek(),
-		Path:      path,
-		Ecosystem: a.formEcosystem.Peek(),
+		Name: a.formName.Peek(),
+		Path: path,
 	})
 	if err != nil {
 		a.formError.Set(err.Error())
@@ -265,7 +262,6 @@ func (a *App) addProject() {
 	a.formPath.Set("")
 	a.lastDetectPath = ""
 	a.formCandidates.Set(nil)
-	a.formEcosystem.Set("")
 	a.formDetectHint.Set("")
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())

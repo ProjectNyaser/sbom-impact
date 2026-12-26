@@ -1,5 +1,5 @@
-// Package service holds the project operations shared by the HTTP API and the
-// native UI: add a project, scan it, delete it.
+// Package service holds the project operations shared by the native UI and
+// the resident automation service: add a project, scan it, scan one ecosystem.
 package service
 
 import (
@@ -21,24 +21,20 @@ import (
 var (
 	ErrPathMissing     = errors.New("路径不存在")
 	ErrNotDir          = errors.New("路径不是目录")
-	ErrDuplicatePath   = errors.New("该路径与生态已存在")
+	ErrDuplicatePath   = errors.New("该项目路径已存在")
 	ErrProjectNotFound = errors.New("项目不存在")
 )
 
 const MissingOSVWarning = "该生态的漏洞库未准备，请到「漏洞库」页一键更新或运行 index update；本次未执行漏洞匹配"
 
 type CreateInput struct {
-	Name      string
-	Path      string
-	Ecosystem string
+	Name string
+	Path string
 }
 
-// CreateProject validates the local path, resolves it, rejects duplicates and
-// inserts the project.
+// CreateProject validates and resolves the local directory, detects all
+// supported ecosystems and inserts one project with every detected ecosystem.
 func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
-	if ecosystem.Get(in.Ecosystem) == nil {
-		return store.Project{}, fmt.Errorf("不支持的生态：%s", in.Ecosystem)
-	}
 	rawPath := strings.TrimSpace(in.Path)
 	if rawPath == "" {
 		return store.Project{}, ErrPathMissing
@@ -57,7 +53,7 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 	if real, err := filepath.EvalSymlinks(resolved); err == nil {
 		resolved = real
 	}
-	existing, err := st.GetProjectByPathEcosystem(resolved, in.Ecosystem)
+	existing, err := st.GetProjectByPath(resolved)
 	if err != nil {
 		return store.Project{}, err
 	}
@@ -68,15 +64,9 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 	if len(candidates) == 0 {
 		return store.Project{}, errors.New("未找到支持的依赖声明文件，无法扫描")
 	}
-	matched := false
+	ecosystemIDs := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.ID == in.Ecosystem {
-			matched = true
-			break
-		}
-	}
-	if !matched {
-		return store.Project{}, fmt.Errorf("生态 %s 未找到受支持的依赖声明文件", in.Ecosystem)
+		ecosystemIDs = append(ecosystemIDs, candidate.ID)
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -87,7 +77,7 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 			name = base
 		}
 	}
-	project, err := st.CreateProject(name, resolved, in.Ecosystem)
+	project, err := st.CreateProject(name, resolved, ecosystemIDs)
 	if errors.Is(err, store.ErrDuplicatePath) {
 		return store.Project{}, ErrDuplicatePath
 	}
@@ -95,31 +85,26 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 }
 
 type ScanResult struct {
-	Status         string
-	ComponentCount int
-	VulnCount      int
-	Error          *string
-	Warning        *string
+	Status         string  `json:"status"`
+	ComponentCount int     `json:"component_count"`
+	VulnCount      int     `json:"vuln_count"`
+	Error          *string `json:"error"`
+	Warning        *string `json:"warning"`
 }
 
-// Fingerprint returns the change-detection fingerprint of a project: a sha256
-// hex digest over its existing lockfiles and the stamp of its ecosystem's OSV
-// database. sourceHash is "" when the ecosystem is unknown or no lockfile
-// exists; osvStamp is "" when the OSV database is missing or unreadable.
-func Fingerprint(project store.Project) (sourceHash, osvStamp string) {
-	return LockfileHash(project), osv.DataStamp(project.Ecosystem)
+// Fingerprint returns the source lockfile hash and the ecosystem's OSV stamp.
+func Fingerprint(project store.Project, ecosystemID string) (sourceHash, osvStamp string) {
+	return LockfileHash(project, ecosystemID), osv.DataStamp(ecosystemID)
 }
 
-// LockfileHash returns just the source half of Fingerprint: the sha256 over
-// the ecosystem lockfiles. Automation pairs it with one cached DataStamp per
-// ecosystem instead of reopening each OSV database for every project.
-func LockfileHash(project store.Project) string {
-	return lockfilesHash(project)
+// LockfileHash computes the sha256 over the ecosystem's lockfiles in project.
+func LockfileHash(project store.Project, ecosystemID string) string {
+	return lockfilesHash(project.Path, ecosystemID)
 }
 
-func lockfilesHash(project store.Project) string {
-	eco := ecosystem.Get(project.Ecosystem)
-	if eco == nil || strings.TrimSpace(project.Path) == "" {
+func lockfilesHash(root, ecosystemID string) string {
+	eco := ecosystem.Get(ecosystemID)
+	if eco == nil || strings.TrimSpace(root) == "" {
 		return ""
 	}
 	type lockfile struct {
@@ -129,7 +114,7 @@ func lockfilesHash(project store.Project) string {
 	seen := map[string]bool{}
 	files := []lockfile{}
 	for _, pattern := range eco.Lockfiles() {
-		full := filepath.Join(project.Path, filepath.FromSlash(pattern))
+		full := filepath.Join(root, filepath.FromSlash(pattern))
 		matches := []string{}
 		if strings.ContainsAny(pattern, "*?[") {
 			globbed, err := filepath.Glob(full)
@@ -145,7 +130,7 @@ func lockfilesHash(project store.Project) string {
 			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
-			rel, err := filepath.Rel(project.Path, match)
+			rel, err := filepath.Rel(root, match)
 			if err != nil {
 				continue
 			}
@@ -180,10 +165,8 @@ func lockfilesHash(project store.Project) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// ScanProject parses the project's lockfile, matches components against the
-// local per-ecosystem OSV databases and stores the result as the project's
-// current state. A successful scan replaces the stored hits; a parse failure
-// only records the failed attempt and keeps the previous result.
+// ScanProject scans every ecosystem attached to the project independently and
+// aggregates their results. A failure in one ecosystem does not stop the rest.
 func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	project, err := st.GetProject(projectID)
 	if err != nil {
@@ -192,11 +175,66 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	if project == nil {
 		return ScanResult{}, ErrProjectNotFound
 	}
-	sourceHash, osvStamp := Fingerprint(*project)
-	components, parseErr := sbom.ParseComponents(project.Path, project.Ecosystem)
+	states, err := st.ListProjectEcosystems(projectID)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	result := ScanResult{Status: store.StatusSuccess}
+	var failures []string
+	warningSet := map[string]bool{}
+	var warnings []string
+	for _, state := range states {
+		ecoResult, scanErr := ScanProjectEcosystem(st, projectID, state.Ecosystem)
+		if scanErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", state.Ecosystem, scanErr))
+			result.Status = store.StatusFailed
+			continue
+		}
+		if ecoResult.Status == store.StatusFailed {
+			result.Status = store.StatusFailed
+			if ecoResult.Error != nil && *ecoResult.Error != "" {
+				failures = append(failures, *ecoResult.Error)
+			}
+			continue
+		}
+		result.ComponentCount += ecoResult.ComponentCount
+		result.VulnCount += ecoResult.VulnCount
+		if ecoResult.Warning != nil && *ecoResult.Warning != "" && !warningSet[*ecoResult.Warning] {
+			warningSet[*ecoResult.Warning] = true
+			warnings = append(warnings, *ecoResult.Warning)
+		}
+	}
+	if len(failures) > 0 {
+		message := strings.Join(failures, "; ")
+		result.Error = &message
+	}
+	if len(warnings) > 0 {
+		warning := strings.Join(warnings, "；")
+		result.Warning = &warning
+	}
+	return result, nil
+}
+
+// ScanProjectEcosystem scans one ecosystem of a project. A failed parse stores
+// only that ecosystem's failure state and fingerprints, keeping its last
+// successful hits and all other ecosystems' hits intact.
+func ScanProjectEcosystem(st *store.Store, projectID int64, ecosystemID string) (ScanResult, error) {
+	project, err := st.GetProject(projectID)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	if project == nil {
+		return ScanResult{}, ErrProjectNotFound
+	}
+	if ecosystem.Get(ecosystemID) == nil {
+		message := fmt.Sprintf("不支持的生态：%s", ecosystemID)
+		return ScanResult{Status: store.StatusFailed, Error: &message}, fmt.Errorf("%s", message)
+	}
+	sourceHash, osvStamp := Fingerprint(*project, ecosystemID)
+	components, parseErr := sbom.ParseComponents(project.Path, ecosystemID)
 	if parseErr != nil {
 		message := parseErr.Error()
-		if err := st.SaveScanFailure(project.ID, message, sourceHash, osvStamp); err != nil {
+		if err := st.SaveScanFailure(project.ID, ecosystemID, message, sourceHash, osvStamp); err != nil {
 			return ScanResult{}, err
 		}
 		return ScanResult{Status: store.StatusFailed, Error: &message}, nil
@@ -204,7 +242,7 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 
 	var warning *string
 	hits := []osv.Hit{}
-	if osv.DataAvailable(project.Ecosystem) {
+	if osv.DataAvailable(ecosystemID) {
 		hits, err = osv.MatchComponents(components)
 		if err != nil {
 			return ScanResult{}, err
@@ -229,7 +267,7 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 			OsvURL:           hit.OsvURL,
 		})
 	}
-	if err := st.SaveScanSuccess(project.ID, len(components), sourceHash, osvStamp, hitInputs); err != nil {
+	if err := st.SaveScanSuccess(project.ID, ecosystemID, len(components), sourceHash, osvStamp, hitInputs); err != nil {
 		return ScanResult{}, err
 	}
 	return ScanResult{

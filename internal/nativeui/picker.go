@@ -53,8 +53,6 @@ func (a *App) startPickDir(c *ui.Context) {
 				return
 			}
 			a.formError.Set("")
-			// A folder choice is an explicit action: detect again even when
-			// the same path is already in the box.
 			a.lastDetectPath = ""
 			a.formPath.Set(path)
 			a.detectPath(path)
@@ -62,9 +60,8 @@ func (a *App) startPickDir(c *ui.Context) {
 	}()
 }
 
-// detectPath updates the form from the current path. It only runs when the
-// trimmed path actually changes, so a manual ecosystem override stays in place
-// until the user edits the path again.
+// detectPath updates the read-only ecosystem preview when the trimmed path
+// changes. Every candidate is attached when the project is added.
 func (a *App) detectPath(raw string) {
 	path := strings.TrimSpace(raw)
 	if path == a.lastDetectPath {
@@ -73,25 +70,18 @@ func (a *App) detectPath(raw string) {
 	a.lastDetectPath = path
 	if path == "" {
 		a.formCandidates.Set(nil)
-		a.formEcosystem.Set("")
 		a.formDetectHint.Set("")
 		return
 	}
 	candidates := a.detectFn(path)
 	a.formCandidates.Set(candidates)
 	if len(candidates) == 0 {
-		a.formEcosystem.Set("")
 		a.formDetectHint.Set("未找到支持的依赖声明文件，无法扫描")
-		return
-	}
-	a.formEcosystem.Set(candidates[0].ID)
-	if len(candidates) == 1 {
-		a.formDetectHint.Set(fmt.Sprintf("已识别：%s（%s）", candidates[0].ID, candidates[0].Evidence))
 		return
 	}
 	parts := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		parts = append(parts, fmt.Sprintf("%s（%s）", candidate.ID, candidate.Evidence))
 	}
-	a.formDetectHint.Set("检测到多个生态，请选择：" + strings.Join(parts, "、") + "。同一路径可按不同生态分别添加")
+	a.formDetectHint.Set("将接入：" + strings.Join(parts, "、"))
 }

@@ -35,6 +35,12 @@ func main() {
 		os.Exit(osvindex.Run(os.Args[2:], os.Stdout))
 	}
 
+	releaseSingleInstance, primary := acquireSingleInstance()
+	if !primary {
+		return
+	}
+	defer releaseSingleInstance()
+
 	root := paths.Root()
 	if w, err := paths.OpenLog(); err == nil {
 		defer w.Close()

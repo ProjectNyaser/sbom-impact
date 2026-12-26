@@ -43,11 +43,11 @@ func TestRealDataProjects(t *testing.T) {
 	}
 	defer st.Close()
 
-	npmProject, err := CreateProject(st, CreateInput{Path: files2Picture, Ecosystem: "npm"})
+	npmProject, err := CreateProject(st, CreateInput{Path: files2Picture})
 	if err != nil {
 		t.Fatal(err)
 	}
-	npmScan, err := ScanProject(st, npmProject.ID)
+	npmScan, err := ScanProjectEcosystem(st, npmProject.ID, "npm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +56,11 @@ func TestRealDataProjects(t *testing.T) {
 		t.Fatalf("Files2Picture scan: %+v", npmScan)
 	}
 
-	pypiProject, err := CreateProject(st, CreateInput{Path: optioBackend, Ecosystem: "pypi"})
+	pypiProject, err := CreateProject(st, CreateInput{Path: optioBackend})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pypiScan, err := ScanProject(st, pypiProject.ID)
+	pypiScan, err := ScanProjectEcosystem(st, pypiProject.ID, "pypi")
 	if err != nil {
 		t.Fatal(err)
 	}

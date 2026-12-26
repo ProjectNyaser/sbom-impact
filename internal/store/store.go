@@ -1,6 +1,6 @@
-// Package store is the SQLite data layer: each project row carries its
-// current scan state (latest attempt and latest successful result) and
-// vulnerability_hits holds the hits of that result.
+// Package store is the SQLite data layer: projects holds one row per local
+// project, project_ecosystems holds per-ecosystem scan state and fingerprints,
+// and vulnerability_hits holds the current successful hits.
 package store
 
 import (
@@ -19,6 +19,14 @@ const projectsTable = `
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+)`
+
+const legacyProjectsTable = `
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
     path TEXT NOT NULL,
     ecosystem TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -30,6 +38,20 @@ CREATE TABLE IF NOT EXISTS projects (
     source_hash TEXT NOT NULL DEFAULT '',
     osv_stamp TEXT NOT NULL DEFAULT '',
     UNIQUE (path, ecosystem)
+)`
+
+const projectEcosystemsTable = `
+CREATE TABLE IF NOT EXISTS project_ecosystems (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    ecosystem TEXT NOT NULL,
+    last_attempt_at TEXT NOT NULL DEFAULT '',
+    last_status TEXT NOT NULL DEFAULT '',
+    last_error TEXT,
+    last_success_at TEXT NOT NULL DEFAULT '',
+    component_count INTEGER NOT NULL DEFAULT 0,
+    source_hash TEXT NOT NULL DEFAULT '',
+    osv_stamp TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (project_id, ecosystem)
 )`
 
 const hitsTable = `
@@ -51,25 +73,29 @@ CREATE INDEX IF NOT EXISTS idx_hits_project ON vulnerability_hits(project_id);
 CREATE INDEX IF NOT EXISTS idx_hits_osv ON vulnerability_hits(osv_id);
 `
 
-// Values of projects.last_status. The empty string means the project has never
-// been scanned.
 const (
 	StatusSuccess = "success"
 	StatusFailed  = "failed"
 )
 
-// ErrDuplicatePath reports a UNIQUE constraint violation on (path, ecosystem).
-var ErrDuplicatePath = errors.New("project path and ecosystem already exist")
+// ErrDuplicatePath reports a UNIQUE constraint violation on projects.path.
+var ErrDuplicatePath = errors.New("project path already exists")
 
-// ErrProjectNotFound reports an operation on a project id that does not exist.
+// ErrProjectNotFound reports an operation on a missing project or ecosystem row.
 var ErrProjectNotFound = errors.New("project not found")
 
 type Project struct {
-	ID             int64   `json:"id"`
-	Name           string  `json:"name"`
-	Path           string  `json:"path"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	CreatedAt string `json:"created_at"`
+}
+
+// ProjectEcosystem is one ecosystem's latest attempt and latest successful
+// result for a project. Rows are returned in insertion order.
+type ProjectEcosystem struct {
+	ProjectID      int64   `json:"project_id"`
 	Ecosystem      string  `json:"ecosystem"`
-	CreatedAt      string  `json:"created_at"`
 	LastAttemptAt  string  `json:"last_attempt_at"`
 	LastStatus     string  `json:"last_status"`
 	LastError      *string `json:"last_error"`
@@ -80,17 +106,17 @@ type Project struct {
 }
 
 type ProjectSummary struct {
-	ID             int64   `json:"id"`
-	Name           string  `json:"name"`
-	Path           string  `json:"path"`
-	Ecosystem      string  `json:"ecosystem"`
-	CreatedAt      string  `json:"created_at"`
-	LastAttemptAt  string  `json:"last_attempt_at"`
-	LastStatus     string  `json:"last_status"`
-	LastError      *string `json:"last_error"`
-	LastSuccessAt  string  `json:"last_success_at"`
-	ComponentCount int     `json:"component_count"`
-	VulnCount      int     `json:"vuln_count"`
+	ID             int64    `json:"id"`
+	Name           string   `json:"name"`
+	Path           string   `json:"path"`
+	CreatedAt      string   `json:"created_at"`
+	Ecosystems     []string `json:"ecosystems"`
+	LastAttemptAt  string   `json:"last_attempt_at"`
+	LastStatus     string   `json:"last_status"`
+	LastError      *string  `json:"last_error"`
+	LastSuccessAt  string   `json:"last_success_at"`
+	ComponentCount int      `json:"component_count"`
+	VulnCount      int      `json:"vuln_count"`
 }
 
 type Hit struct {
@@ -142,12 +168,35 @@ func Open(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// migrate brings any database to the current schema. A fresh database only
-// gets the table definitions; a database written by an older version is
-// converted in place and keeps its projects, current result and fingerprints.
+// migrate first normalizes legacy databases (CHECK constraints, snapshots
+// history and single-column path UNIQUE) to the per-(path, ecosystem) 12-column
+// shape, then folds same-path rows into one project and project_ecosystems.
 func migrate(db *sql.DB) error {
-	if _, err := db.Exec(projectsTable); err != nil {
-		return fmt.Errorf("init projects table: %w", err)
+	columns, exists, err := tableColumns(db, "projects")
+	if err != nil {
+		return err
+	}
+	if !exists || !columns["ecosystem"] {
+		if _, err := db.Exec(projectsTable); err != nil {
+			return fmt.Errorf("init projects table: %w", err)
+		}
+		if _, err := db.Exec(projectEcosystemsTable); err != nil {
+			return fmt.Errorf("init project_ecosystems table: %w", err)
+		}
+		if _, err := db.Exec(hitsTable); err != nil {
+			return fmt.Errorf("init vulnerability_hits table: %w", err)
+		}
+		if err := ensureHitsProjectColumn(db); err != nil {
+			return fmt.Errorf("migrate vulnerability_hits: %w", err)
+		}
+		if _, err := db.Exec(hitsIndexes); err != nil {
+			return fmt.Errorf("init indexes: %w", err)
+		}
+		return nil
+	}
+
+	if _, err := db.Exec(legacyProjectsTable); err != nil {
+		return fmt.Errorf("init legacy projects table: %w", err)
 	}
 	if err := migrateProjectsEcosystem(db); err != nil {
 		return fmt.Errorf("migrate projects.ecosystem: %w", err)
@@ -170,13 +219,14 @@ func migrate(db *sql.DB) error {
 	if err := migrateProjectsPathEcosystemUnique(db); err != nil {
 		return fmt.Errorf("migrate projects (path, ecosystem) unique: %w", err)
 	}
+	if err := migrateProjectEcosystems(db); err != nil {
+		return fmt.Errorf("migrate project ecosystems: %w", err)
+	}
 	return nil
 }
 
 type columnDDL struct{ name, ddl string }
 
-// projectStateColumns are the per-project scan state columns added on top of
-// the original five project columns.
 var projectStateColumns = []columnDDL{
 	{"last_attempt_at", "last_attempt_at TEXT NOT NULL DEFAULT ''"},
 	{"last_status", "last_status TEXT NOT NULL DEFAULT ''"},
@@ -187,8 +237,6 @@ var projectStateColumns = []columnDDL{
 	{"osv_stamp", "osv_stamp TEXT NOT NULL DEFAULT ''"},
 }
 
-// tableColumns returns the column names of table; exists is false when the
-// table is not in the database.
 func tableColumns(db *sql.DB, table string) (columns map[string]bool, exists bool, err error) {
 	rows, err := db.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
@@ -234,9 +282,6 @@ func ensureProjectStateColumns(db *sql.DB) error {
 	return ensureColumns(db, "projects", projectStateColumns)
 }
 
-// ensureHitsProjectColumn rebuilds a vulnerability_hits table that still uses
-// the removed snapshot_id shape when no snapshots table is left to migrate
-// from. Those rows belong to no current result and are dropped.
 func ensureHitsProjectColumn(db *sql.DB) error {
 	columns, exists, err := tableColumns(db, "vulnerability_hits")
 	if err != nil {
@@ -259,11 +304,6 @@ func ensureHitsProjectColumn(db *sql.DB) error {
 	return tx.Commit()
 }
 
-// migrateSnapshotHistory folds a legacy snapshot history into the
-// current-state schema. The newest attempt (highest snapshots.id) supplies the
-// attempt state and fingerprints; the newest successful snapshot supplies the
-// current result (last_success_at, component_count and its vulnerability
-// hits). Snapshots rows are dropped afterwards, so a second Open is a no-op.
 func migrateSnapshotHistory(db *sql.DB) error {
 	_, hasSnapshots, err := tableColumns(db, "snapshots")
 	if err != nil {
@@ -272,8 +312,6 @@ func migrateSnapshotHistory(db *sql.DB) error {
 	if !hasSnapshots {
 		return nil
 	}
-	// Legacy snapshots tables from before fingerprints existed lack these
-	// columns; adding them keeps the queries below uniform.
 	if err := ensureColumns(db, "snapshots", []columnDDL{
 		{"source_hash", "source_hash TEXT NOT NULL DEFAULT ''"},
 		{"osv_stamp", "osv_stamp TEXT NOT NULL DEFAULT ''"},
@@ -302,9 +340,6 @@ WHERE EXISTS (SELECT 1 FROM snapshots s WHERE s.project_id = projects.id)`); err
 		return err
 	}
 	if hasHits && !hitColumns["project_id"] {
-		// The old hits reference snapshots, so the table is rebuilt with
-		// project_id before snapshots is dropped; with foreign keys on, dropping
-		// snapshots while old hits still referenced it would cascade them away.
 		if _, err := tx.Exec("DROP TABLE IF EXISTS vulnerability_hits_new"); err != nil {
 			return err
 		}
@@ -348,10 +383,6 @@ ORDER BY h.id`); err != nil {
 	return tx.Commit()
 }
 
-// migrateProjectsEcosystem rebuilds a legacy projects table whose CHECK
-// constraint only allowed npm and pypi. Newer databases have no CHECK so the
-// registry can be extended without a schema change; existing rows and ids are
-// preserved, including vulnerability hits that reference projects.
 func migrateProjectsEcosystem(db *sql.DB) error {
 	var tableSQL string
 	if err := db.QueryRow("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'projects'").Scan(&tableSQL); err != nil {
@@ -366,7 +397,7 @@ func migrateProjectsEcosystem(db *sql.DB) error {
 	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
 		return err
 	}
-	defer db.Exec("PRAGMA foreign_keys = ON")
+	defer func() { _, _ = db.Exec("PRAGMA foreign_keys = ON") }()
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -395,15 +426,15 @@ SELECT id, name, path, ecosystem, created_at FROM projects`); err != nil {
 	return tx.Commit()
 }
 
-// migrateProjectsPathEcosystemUnique rebuilds a projects table that still has a
-// single-column UNIQUE constraint on path. The 12-column shape, ids, scan state
-// and fingerprints are preserved; vulnerability_hits foreign keys stay intact
-// because foreign_keys is disabled outside the rebuild transaction.
 func migrateProjectsPathEcosystemUnique(db *sql.DB) error {
 	legacy, err := hasSingleColumnPathUnique(db)
 	if err != nil || !legacy {
 		return err
 	}
+	return rebuildLegacyProjects(db)
+}
+
+func rebuildLegacyProjects(db *sql.DB) error {
 	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
 		return err
 	}
@@ -414,11 +445,11 @@ func migrateProjectsPathEcosystemUnique(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	ddl := strings.Replace(projectsTable, "CREATE TABLE IF NOT EXISTS projects", "CREATE TABLE projects_new", 1)
+	ddl := strings.Replace(legacyProjectsTable, "CREATE TABLE IF NOT EXISTS projects", "CREATE TABLE projects_new", 1)
 	if _, err := tx.Exec(ddl); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO projects_new (" + projectColumns + ") SELECT " + projectColumns + " FROM projects"); err != nil {
+	if _, err := tx.Exec("INSERT INTO projects_new (" + legacyProjectColumns + ") SELECT " + legacyProjectColumns + " FROM projects"); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DROP TABLE projects"); err != nil {
@@ -433,15 +464,32 @@ func migrateProjectsPathEcosystemUnique(db *sql.DB) error {
 	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
 		return err
 	}
+	return checkForeignKeys(db)
+}
+
+func checkForeignKeys(db *sql.DB) error {
 	rows, err := db.Query("PRAGMA foreign_key_check")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	if rows.Next() {
-		return errors.New("foreign key violation after projects migration")
+	var violations []string
+	for rows.Next() {
+		var table, parent string
+		var rowID sql.NullInt64
+		var fkID int
+		if err := rows.Scan(&table, &rowID, &parent, &fkID); err != nil {
+			return err
+		}
+		violations = append(violations, fmt.Sprintf("%s row %v -> %s", table, rowID.Int64, parent))
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(violations) > 0 {
+		return fmt.Errorf("foreign key violation after migration: %s", strings.Join(violations, "; "))
+	}
+	return nil
 }
 
 func hasSingleColumnPathUnique(db *sql.DB) (bool, error) {
@@ -490,12 +538,133 @@ func hasSingleColumnPathUnique(db *sql.DB) (bool, error) {
 	return false, nil
 }
 
+// legacyProjectRow is the normalized 12-column row read before grouping.
+type legacyProjectRow struct {
+	id             int64
+	name           string
+	path           string
+	ecosystem      string
+	createdAt      string
+	lastAttemptAt  string
+	lastStatus     string
+	lastError      sql.NullString
+	lastSuccessAt  string
+	componentCount int
+	sourceHash     string
+	osvStamp       string
+}
+
+// migrateProjectEcosystems folds per-(path, ecosystem) rows into one project per
+// path (smallest legacy id as canonical id) plus child ecosystem state rows.
+// Foreign keys are disabled only outside the transaction and checked after it.
+func migrateProjectEcosystems(db *sql.DB) error {
+	_, childExists, err := tableColumns(db, "project_ecosystems")
+	if err != nil || childExists {
+		return err
+	}
+	rows, err := db.Query("SELECT " + legacyProjectColumns + " FROM projects ORDER BY id")
+	if err != nil {
+		return err
+	}
+	var legacyRows []legacyProjectRow
+	for rows.Next() {
+		var r legacyProjectRow
+		if err := rows.Scan(&r.id, &r.name, &r.path, &r.ecosystem, &r.createdAt,
+			&r.lastAttemptAt, &r.lastStatus, &r.lastError, &r.lastSuccessAt,
+			&r.componentCount, &r.sourceHash, &r.osvStamp); err != nil {
+			rows.Close()
+			return err
+		}
+		legacyRows = append(legacyRows, r)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	type projectGroup struct {
+		canonical legacyProjectRow
+		children  []legacyProjectRow
+	}
+	var groups []*projectGroup
+	groupByPath := map[string]*projectGroup{}
+	canonicalID := map[int64]int64{}
+	for _, r := range legacyRows {
+		g := groupByPath[r.path]
+		if g == nil {
+			g = &projectGroup{canonical: r}
+			groupByPath[r.path] = g
+			groups = append(groups, g)
+		}
+		g.children = append(g.children, r)
+		canonicalID[r.id] = g.canonical.id
+	}
+
+	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		return err
+	}
+	defer func() { _, _ = db.Exec("PRAGMA foreign_keys = ON") }()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ddl := strings.Replace(projectsTable, "CREATE TABLE IF NOT EXISTS projects", "CREATE TABLE projects_new", 1)
+	if _, err := tx.Exec(ddl); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(projectEcosystemsTable); err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if _, err := tx.Exec("INSERT INTO projects_new (id, name, path, created_at) VALUES (?, ?, ?, ?)",
+			g.canonical.id, g.canonical.name, g.canonical.path, g.canonical.createdAt); err != nil {
+			return err
+		}
+		for _, child := range g.children {
+			if _, err := tx.Exec(`INSERT INTO project_ecosystems
+				(project_id, ecosystem, last_attempt_at, last_status, last_error, last_success_at, component_count, source_hash, osv_stamp)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				g.canonical.id, child.ecosystem, child.lastAttemptAt, child.lastStatus, nullable(nullString(child.lastError)),
+				child.lastSuccessAt, child.componentCount, child.sourceHash, child.osvStamp); err != nil {
+				return err
+			}
+		}
+	}
+	for oldID, newID := range canonicalID {
+		if oldID == newID {
+			continue
+		}
+		if _, err := tx.Exec("UPDATE vulnerability_hits SET project_id = ? WHERE project_id = ?", newID, oldID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DROP TABLE projects"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("ALTER TABLE projects_new RENAME TO projects"); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		return err
+	}
+	return checkForeignKeys(db)
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
 // ---------- projects ----------
 
-const projectColumns = `id, name, path, ecosystem, created_at,
+const legacyProjectColumns = `id, name, path, ecosystem, created_at,
 	last_attempt_at, last_status, last_error, last_success_at, component_count, source_hash, osv_stamp`
+
+const projectColumns = `id, name, path, created_at`
+
+const projectEcosystemColumns = `project_id, ecosystem, last_attempt_at, last_status, last_error,
+	last_success_at, component_count, source_hash, osv_stamp`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -503,23 +672,33 @@ type rowScanner interface {
 
 func scanProject(row rowScanner) (*Project, error) {
 	var p Project
-	var lastError sql.NullString
-	if err := row.Scan(
-		&p.ID, &p.Name, &p.Path, &p.Ecosystem, &p.CreatedAt,
-		&p.LastAttemptAt, &p.LastStatus, &lastError, &p.LastSuccessAt, &p.ComponentCount, &p.SourceHash, &p.OsvStamp,
-	); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.Path, &p.CreatedAt); err != nil {
 		return nil, err
 	}
-	p.LastError = nullString(lastError)
 	return &p, nil
 }
 
-func (s *Store) CreateProject(name, path, ecosystem string) (Project, error) {
+func scanProjectEcosystem(row rowScanner) (ProjectEcosystem, error) {
+	var e ProjectEcosystem
+	var lastError sql.NullString
+	if err := row.Scan(&e.ProjectID, &e.Ecosystem, &e.LastAttemptAt, &e.LastStatus, &lastError,
+		&e.LastSuccessAt, &e.ComponentCount, &e.SourceHash, &e.OsvStamp); err != nil {
+		return ProjectEcosystem{}, err
+	}
+	e.LastError = nullString(lastError)
+	return e, nil
+}
+
+// CreateProject inserts one project and all of its ecosystems in one
+// transaction. Duplicate paths return ErrDuplicatePath and insert nothing.
+func (s *Store) CreateProject(name, path string, ecosystems []string) (Project, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Project{}, err
+	}
+	defer tx.Rollback()
 	created := Now()
-	res, err := s.db.Exec(
-		"INSERT INTO projects (name, path, ecosystem, created_at) VALUES (?, ?, ?, ?)",
-		name, path, ecosystem, created,
-	)
+	res, err := tx.Exec("INSERT INTO projects (name, path, created_at) VALUES (?, ?, ?)", name, path, created)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Project{}, ErrDuplicatePath
@@ -530,7 +709,23 @@ func (s *Store) CreateProject(name, path, ecosystem string) (Project, error) {
 	if err != nil {
 		return Project{}, err
 	}
-	return Project{ID: id, Name: name, Path: path, Ecosystem: ecosystem, CreatedAt: created}, nil
+	seen := map[string]bool{}
+	for _, eco := range ecosystems {
+		if seen[eco] {
+			continue
+		}
+		seen[eco] = true
+		if _, err := tx.Exec("INSERT INTO project_ecosystems (project_id, ecosystem) VALUES (?, ?)", id, eco); err != nil {
+			return Project{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if isUniqueViolation(err) {
+			return Project{}, ErrDuplicatePath
+		}
+		return Project{}, err
+	}
+	return Project{ID: id, Name: name, Path: path, CreatedAt: created}, nil
 }
 
 func isUniqueViolation(err error) bool {
@@ -548,8 +743,8 @@ func (s *Store) GetProject(id int64) (*Project, error) {
 	return p, nil
 }
 
-func (s *Store) GetProjectByPathEcosystem(path, ecosystem string) (*Project, error) {
-	p, err := scanProject(s.db.QueryRow("SELECT "+projectColumns+" FROM projects WHERE path = ? AND ecosystem = ?", path, ecosystem))
+func (s *Store) GetProjectByPath(path string) (*Project, error) {
+	p, err := scanProject(s.db.QueryRow("SELECT "+projectColumns+" FROM projects WHERE path = ?", path))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -559,36 +754,119 @@ func (s *Store) GetProjectByPathEcosystem(path, ecosystem string) (*Project, err
 	return p, nil
 }
 
-// ListProjects returns every project with its current state: the latest
-// attempt (time, status, error) and the latest successful result (time,
-// component count, hit count).
-func (s *Store) ListProjects() ([]ProjectSummary, error) {
-	rows, err := s.db.Query(`
-		SELECT p.id, p.name, p.path, p.ecosystem, p.created_at,
-		       p.last_attempt_at, p.last_status, p.last_error, p.last_success_at,
-		       p.component_count,
-		       COALESCE((SELECT COUNT(*) FROM vulnerability_hits h WHERE h.project_id = p.id), 0) AS vuln_count
-		FROM projects p
-		ORDER BY p.id`)
+// ListProjectEcosystems returns a project's ecosystem rows in insertion order.
+func (s *Store) ListProjectEcosystems(projectID int64) ([]ProjectEcosystem, error) {
+	rows, err := s.db.Query("SELECT "+projectEcosystemColumns+" FROM project_ecosystems WHERE project_id = ? ORDER BY rowid", projectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ProjectSummary{}
+	items := []ProjectEcosystem{}
 	for rows.Next() {
-		var item ProjectSummary
-		var lastError sql.NullString
-		if err := rows.Scan(
-			&item.ID, &item.Name, &item.Path, &item.Ecosystem, &item.CreatedAt,
-			&item.LastAttemptAt, &item.LastStatus, &lastError, &item.LastSuccessAt,
-			&item.ComponentCount, &item.VulnCount,
-		); err != nil {
+		e, err := scanProjectEcosystem(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.LastError = nullString(lastError)
-		items = append(items, item)
+		items = append(items, e)
 	}
 	return items, rows.Err()
+}
+
+// ListProjects returns one summary row per project, aggregating all of its
+// ecosystem scan states and counting its current vulnerability hits.
+func (s *Store) ListProjects() ([]ProjectSummary, error) {
+	rows, err := s.db.Query("SELECT " + projectColumns + " FROM projects ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	projects := []Project{}
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		projects = append(projects, *p)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	stateRows, err := s.db.Query("SELECT " + projectEcosystemColumns + " FROM project_ecosystems ORDER BY rowid")
+	if err != nil {
+		return nil, err
+	}
+	statesByProject := map[int64][]ProjectEcosystem{}
+	for stateRows.Next() {
+		e, err := scanProjectEcosystem(stateRows)
+		if err != nil {
+			stateRows.Close()
+			return nil, err
+		}
+		statesByProject[e.ProjectID] = append(statesByProject[e.ProjectID], e)
+	}
+	if err := stateRows.Close(); err != nil {
+		return nil, err
+	}
+
+	vulnCounts := map[int64]int{}
+	countRows, err := s.db.Query("SELECT project_id, COUNT(*) FROM vulnerability_hits GROUP BY project_id")
+	if err != nil {
+		return nil, err
+	}
+	for countRows.Next() {
+		var id int64
+		var n int
+		if err := countRows.Scan(&id, &n); err != nil {
+			countRows.Close()
+			return nil, err
+		}
+		vulnCounts[id] = n
+	}
+	if err := countRows.Close(); err != nil {
+		return nil, err
+	}
+
+	items := make([]ProjectSummary, 0, len(projects))
+	for _, p := range projects {
+		states := statesByProject[p.ID]
+		summary := ProjectSummary{
+			ID:         p.ID,
+			Name:       p.Name,
+			Path:       p.Path,
+			CreatedAt:  p.CreatedAt,
+			Ecosystems: make([]string, 0, len(states)),
+			VulnCount:  vulnCounts[p.ID],
+			LastStatus: "",
+		}
+		var errs []string
+		for _, state := range states {
+			summary.Ecosystems = append(summary.Ecosystems, state.Ecosystem)
+			if state.LastAttemptAt > summary.LastAttemptAt {
+				summary.LastAttemptAt = state.LastAttemptAt
+			}
+			if state.LastSuccessAt > summary.LastSuccessAt {
+				summary.LastSuccessAt = state.LastSuccessAt
+			}
+			if state.LastSuccessAt != "" {
+				summary.ComponentCount += state.ComponentCount
+			}
+			if state.LastStatus == StatusFailed {
+				summary.LastStatus = StatusFailed
+				if state.LastError != nil && *state.LastError != "" {
+					errs = append(errs, *state.LastError)
+				}
+			} else if state.LastStatus == StatusSuccess && summary.LastStatus != StatusFailed {
+				summary.LastStatus = StatusSuccess
+			}
+		}
+		if len(errs) > 0 {
+			message := strings.Join(errs, "; ")
+			summary.LastError = &message
+		}
+		items = append(items, summary)
+	}
+	return items, nil
 }
 
 func (s *Store) DeleteProject(id int64) (bool, error) {
@@ -605,10 +883,9 @@ func (s *Store) DeleteProject(id int64) (bool, error) {
 
 // ---------- scan state ----------
 
-// SaveScanSuccess replaces the project's current result in one transaction:
-// the attempt and success state is updated and the project's previous hits
-// are replaced by hits. Any failure rolls back both the state and the hits.
-func (s *Store) SaveScanSuccess(projectID int64, componentCount int, sourceHash, osvStamp string, hits []HitInput) error {
+// SaveScanSuccess updates one ecosystem's success state and replaces only that
+// ecosystem's hits for the project in one transaction.
+func (s *Store) SaveScanSuccess(projectID int64, ecosystem string, componentCount int, sourceHash, osvStamp string, hits []HitInput) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -616,11 +893,11 @@ func (s *Store) SaveScanSuccess(projectID int64, componentCount int, sourceHash,
 	defer tx.Rollback()
 	now := Now()
 	res, err := tx.Exec(`
-		UPDATE projects SET
+		UPDATE project_ecosystems SET
 		    last_attempt_at = ?, last_status = ?, last_error = NULL,
 		    last_success_at = ?, component_count = ?, source_hash = ?, osv_stamp = ?
-		WHERE id = ?`,
-		now, StatusSuccess, now, componentCount, sourceHash, osvStamp, projectID)
+		WHERE project_id = ? AND ecosystem = ?`,
+		now, StatusSuccess, now, componentCount, sourceHash, osvStamp, projectID, ecosystem)
 	if err != nil {
 		return err
 	}
@@ -629,25 +906,24 @@ func (s *Store) SaveScanSuccess(projectID int64, componentCount int, sourceHash,
 	} else if n == 0 {
 		return ErrProjectNotFound
 	}
-	if _, err := tx.Exec("DELETE FROM vulnerability_hits WHERE project_id = ?", projectID); err != nil {
+	if _, err := tx.Exec("DELETE FROM vulnerability_hits WHERE project_id = ? AND ecosystem = ?", projectID, ecosystem); err != nil {
 		return err
 	}
-	if err := insertHits(tx, projectID, hits); err != nil {
+	if err := insertHits(tx, projectID, ecosystem, hits); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// SaveScanFailure records a failed attempt and its fingerprints without
-// touching the project's current result: last_success_at, component_count and
-// the stored hits stay as the last successful scan left them.
-func (s *Store) SaveScanFailure(projectID int64, errMsg, sourceHash, osvStamp string) error {
+// SaveScanFailure records one ecosystem's failed attempt and fingerprints while
+// keeping its last_success_at, component_count and stored hits untouched.
+func (s *Store) SaveScanFailure(projectID int64, ecosystem, errMsg, sourceHash, osvStamp string) error {
 	res, err := s.db.Exec(`
-		UPDATE projects SET
+		UPDATE project_ecosystems SET
 		    last_attempt_at = ?, last_status = ?, last_error = ?,
 		    source_hash = ?, osv_stamp = ?
-		WHERE id = ?`,
-		Now(), StatusFailed, errMsg, sourceHash, osvStamp, projectID)
+		WHERE project_id = ? AND ecosystem = ?`,
+		Now(), StatusFailed, errMsg, sourceHash, osvStamp, projectID, ecosystem)
 	if err != nil {
 		return err
 	}
@@ -661,13 +937,11 @@ func (s *Store) SaveScanFailure(projectID int64, errMsg, sourceHash, osvStamp st
 	return nil
 }
 
-// ProjectScanFingerprint returns the fingerprints stored by the project's
-// latest scan attempt. ok is false when the project has never been scanned.
-func (s *Store) ProjectScanFingerprint(projectID int64) (sourceHash, osvStamp string, ok bool, err error) {
+func (s *Store) ProjectScanFingerprint(projectID int64, ecosystem string) (sourceHash, osvStamp string, ok bool, err error) {
 	var attemptAt string
 	err = s.db.QueryRow(
-		"SELECT last_attempt_at, source_hash, osv_stamp FROM projects WHERE id = ?",
-		projectID,
+		"SELECT last_attempt_at, source_hash, osv_stamp FROM project_ecosystems WHERE project_id = ? AND ecosystem = ?",
+		projectID, ecosystem,
 	).Scan(&attemptAt, &sourceHash, &osvStamp)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -680,18 +954,14 @@ func (s *Store) ProjectScanFingerprint(projectID int64) (sourceHash, osvStamp st
 
 // ---------- vulnerability hits ----------
 
-// HitsForProjects returns the current vulnerability hits of every project with
-// a successful scan, or of one project when projectID is set. A project whose
-// latest attempt failed still reports the hits of its last successful scan.
 func (s *Store) HitsForProjects(projectID *int64) ([]Hit, error) {
 	query := `SELECT h.id, h.project_id, h.component_name, h.component_version, h.ecosystem, h.osv_id,
 		h.summary, h.severity, h.fixed_version, h.osv_url
 		FROM vulnerability_hits h
-		JOIN projects p ON p.id = h.project_id
-		WHERE p.last_success_at <> ''`
+		JOIN projects p ON p.id = h.project_id`
 	args := []any{}
 	if projectID != nil {
-		query += " AND h.project_id = ?"
+		query += " WHERE h.project_id = ?"
 		args = append(args, *projectID)
 	}
 	query += " ORDER BY h.id"
@@ -717,7 +987,7 @@ func (s *Store) HitsForProjects(projectID *int64) ([]Hit, error) {
 	return hits, rows.Err()
 }
 
-func insertHits(tx *sql.Tx, projectID int64, hits []HitInput) error {
+func insertHits(tx *sql.Tx, projectID int64, ecosystem string, hits []HitInput) error {
 	if len(hits) == 0 {
 		return nil
 	}
@@ -730,7 +1000,7 @@ func insertHits(tx *sql.Tx, projectID int64, hits []HitInput) error {
 	defer stmt.Close()
 	for _, hit := range hits {
 		if _, err := stmt.Exec(
-			projectID, hit.ComponentName, hit.ComponentVersion, hit.Ecosystem, hit.OsvID,
+			projectID, hit.ComponentName, hit.ComponentVersion, ecosystem, hit.OsvID,
 			nullable(hit.Summary), nullable(hit.Severity), nullable(hit.FixedVersion), nullable(hit.OsvURL),
 		); err != nil {
 			return err

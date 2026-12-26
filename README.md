@@ -46,20 +46,20 @@ OpenSSF Malicious Packages 的报告以 `MAL-*` 的 ID 混在各生态 OSV feed 
 
 ## 添加项目与生态自动识别
 
-添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.DetectCandidates` 收集所有命中的生态候选（`internal/ecosystem/detect.go`，evidence 为相对项目根目录的命中文件）：
+添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.DetectCandidates` 收集目录内所有命中的生态（`internal/ecosystem/detect.go`，evidence 为相对项目根目录的命中文件）：
 
-- 单一候选：只读显示识别结果与「已识别：<id>（<evidence>）」提示，不需要手动选生态；
-- 多个候选：只在下拉里列出检测到的候选供选择，并提示「同一路径可按不同生态分别添加」；
-- 零候选：提示「未找到支持的依赖声明文件，无法扫描」并禁用「添加项目」；
-- 同一路径允许按不同生态各添加一条项目记录（`projects` 唯一键为 `(path, ecosystem)`），重复同路径 + 同生态才拒绝；项目卡片用生态徽标区分。
+- **按项目接入**：表单只读显示「将接入：<id>（<evidence>）、…」，添加时把检测到的全部生态一次性挂到同一个项目下，不再手动选择生态；
+- **混合栈**：同一目录同时有多个受支持文件时，所有命中生态共享一个项目记录，项目卡片并排显示多个生态徽标；每个生态各自保存最近尝试/成功状态与指纹，命中按项目与生态归属；
+- **零候选**：提示「未找到支持的依赖声明文件，无法扫描」并禁用「添加项目」；
+- **路径唯一**：`projects.path` 唯一，同一路径只允许一个项目；重复添加提示「该项目路径已存在」。
 
-识别只覆盖各生态解析器真正支持的入口文件，不再把 `package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器读不了的文件当成可识别证据。跨生态按固定顺序收集候选（决定候选顺序）：
+识别只覆盖各生态解析器真正支持的入口文件，不再把 `package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器读不了的文件当成可识别证据。跨生态按固定顺序收集候选（决定生态列表顺序）：
 
 npm → pypi → crates.io → rubygems → packagist → nuget → hex → pub → swifturl → cran → hackage → opam → julia → maven → go → github-actions。
 
 同一生态内按解析器读取顺序检查，只取第一个命中：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各只有一个入口文件。glob 命中按文件名排序取第一个，evidence 返回相对项目根的斜杠路径。
 
-例如目录同时有 `pom.xml` 和 `Cargo.lock` 时返回 crates.io、maven 两个候选；只有 `package.json` 时零候选并禁止添加，因为 npm 解析器只读 `package-lock.json` 与 `pnpm-lock.yaml`。空目录、不存在的路径或传入文件路径返回空候选。
+例如目录同时有 `pom.xml` 和 `Cargo.lock` 时，项目会同时接入 crates.io 与 maven 两个生态；只有 `package.json` 时零候选并禁止添加，因为 npm 解析器只读 `package-lock.json` 与 `pnpm-lock.yaml`。空目录、不存在的路径或传入文件路径返回空候选。
 
 ## 目录结构
 
@@ -74,7 +74,9 @@ sbom-impact/
 │   ├── icon.go          # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
 │   ├── assets/icon/     # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
 │   ├── generate_windows.go # //go:generate：Windows 调用 tools/build 构建 bin/sbom-impact.exe（-H=windowsgui）
-│   └── generate_other.go   # //go:generate：其他平台输出 bin/sbom-impact
+│   ├── generate_other.go   # //go:generate：其他平台输出 bin/sbom-impact
+│   ├── singleinstance_windows.go # Windows 命名互斥体单实例锁，第二个实例唤起已有窗口
+│   └── singleinstance_other.go   # 非 Windows 的临时锁文件单实例回退
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   ├── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -83,7 +85,7 @@ sbom-impact/
 ├── tools/build/         # Windows 构建辅助：在 obj/build-stage 暂存包、生成资源并编译 exe
 ├── internal/
 │   ├── ecosystem/       # 生态组件接口、注册表、16 个生态解析器、规范化、版本比较、PURL、目录探测
-│   ├── store/           # SQLite（projects 当前扫描状态 / vulnerability_hits，含旧库迁移）
+│   ├── store/           # SQLite（projects / project_ecosystems / vulnerability_hits，含旧库迁移）
 │   ├── sbom/            # 调用生态组件生成 CycloneDX components
 │   ├── osv/             # OSV 单文件存储与匹配、严重级别、同步（集合同构 + 流式增量 + 周期全量 diff）
 │   ├── report/          # 影响面聚合与排序
@@ -138,7 +140,7 @@ go test ./...
 
 - 数据根：`SBOM_IMPACT_ROOT` 可显式指定；否则取 exe 所在目录（exe 拿不到时回退当前工作目录）。
 - 漏洞数据目录：默认 `data/osv/`（相对数据根；仓库内即 `bin/data/osv/`），每个生态一个文件（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_DATA_DIR` 环境变量或 `--data-dir` 可覆盖。
-- 数据库：默认 `data/sbom_impact.db`（相对数据根；仓库内即 `bin/data/sbom_impact.db`），`DATABASE_URL=sqlite:///...` 可覆盖；业务库只有 `projects` 与 `vulnerability_hits` 两张表。`projects` 同时保存最近一次尝试（时间/状态/错误/指纹）与最近一次成功结果（时间/组件数），`vulnerability_hits` 按项目保存当前有效命中；旧库的 `projects.ecosystem` CHECK、`snapshots` 历史与旧 `vulnerability_hits.snapshot_id` 会在打开时自动迁移（取最近成功命中和最近尝试指纹，迁移后删除 `snapshots`）。
+- 数据库：默认 `data/sbom_impact.db`（相对数据根；仓库内即 `bin/data/sbom_impact.db`），`DATABASE_URL=sqlite:///...` 可覆盖；业务库有三张表：`projects`（项目，路径唯一）、`project_ecosystems`（每个生态各自的最近尝试/成功状态与指纹）、`vulnerability_hits`（当前有效命中，按项目与生态归属）。成功扫描只替换该生态的命中，失败只更新该生态的尝试状态并保留上次成功结果；旧库（早期单生态 `projects`、`snapshots` 历史、旧 `vulnerability_hits.snapshot_id`）会在打开时自动迁移并合并为项目 + 多生态。
 - 日志：`data/logs/app.log`，超过 1 MiB 轮转为 `app.log.1`；启动信息、托盘不可用、自动化错误都写这里。
 - 配置：可选 `data/config.json`，缺省 `{"poll_seconds": 60, "auto_update": true, "auto_update_hours": 6}`；文件里的字段覆盖默认值，环境变量再覆盖文件：`SBOM_IMPACT_AUTO_UPDATE=off`、`SBOM_IMPACT_POLL_SECONDS`、`SBOM_IMPACT_AUTO_UPDATE_HOURS`。非法 JSON 或非正数会在日志里报错并回退默认值。
 - 扫描时若该生态没有可读的 OSV 数据文件，扫描仍成功但带 `warning`：提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
@@ -148,17 +150,18 @@ go test ./...
 
 应用运行期间，同一进程内的 `internal/automation` 服务一直在跑：
 
-- 启动先对账一次，之后每 `poll_seconds`（默认 60 秒）比对每个项目的指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与项目当前记录的最近一次尝试指纹 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并替换当前结果；旧库迁移后没有指纹的项目会在启动后各补扫一次。
+- 启动先对账一次，之后每 `poll_seconds`（默认 60 秒）逐项目、逐生态比对指纹（该生态锁文件内容 sha256 + 该生态 OSV 数据戳 `MAX(records.modified)|COUNT(*)`）与该生态最近一次尝试的 `source_hash` / `osv_stamp`，两者都没变就跳过，变了才重扫并替换该生态的当前结果；旧库迁移后没有指纹的生态会在启动后各补扫一次。
 - 按需首次下载：项目使用某个生态而本地还没有该生态 OSV 库时，常驻服务只为这个生态下载 `all.zip`（添加项目后立即触发，启动时对已有项目补查；同一生态失败后至少隔 1 小时再重试），下载完自动扫描该项目；未使用的生态不会被自动下载。
 - 每 `auto_update_hours`（默认 6 小时）对**已有本地数据库**的生态做一次增量更新（不自动更新未准备的生态），更新完自动重扫受影响项目；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关掉定时更新。
-- 手动「扫描」按钮始终重新扫描并替换当前结果；扫描失败只更新最近尝试状态与错误，保留上一次成功结果。漏洞库页的手动更新与自动更新共用同一把互斥锁，不会同时写同一个文件。
+- 手动「扫描」按钮始终重新扫描项目的全部生态并替换各自当前结果；单个生态解析失败只更新该生态的最近尝试状态与错误，保留它上一次成功结果，其他生态不受影响。漏洞库页的手动更新与自动更新共用同一把互斥锁，不会同时写同一个文件。
 - 页头状态行显示「自动监视中：每 60 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫/更新或最近错误也在这里。
+- **单一实例**：GUI 模式启动时获取 Windows 命名互斥体 `Local\sbom-impact-single-instance`；已有实例时第二个进程唤起已有主窗口（最小化或藏在托盘也会恢复）后直接退出；`index` 子命令在获取锁之前处理，不受影响。
 - **托盘常驻**：窗口可关闭时进程不退出，而是隐藏到系统托盘继续运行常驻服务；左键点击托盘或右键菜单「打开主窗口」恢复窗口，菜单「退出」才真正结束进程。托盘创建失败时记日志并退回「关窗即退出」。不做开机自启与系统服务。
 - **自定义图标与版本信息**：窗口/任务栏、托盘与 exe 统一使用同一套图标：深墨圆角方块上的暖纸等距立方体包，被一道橙色闪电劈中（`cmd/sbom-impact/assets/icon/`，256 PNG 内嵌给窗口、32 PNG 内嵌给托盘、多尺寸 ICO 编入 exe）；exe 文件属性带 `FileVersion` / `ProductVersion` 1.0.0 与产品名称。
 
 ### 项目批量操作
 
-项目页右上角的「添加项目」按钮用于展开/收起紧凑添加表单，默认收起，不占列表空间。项目列表卡片顶部内嵌批量操作栏：每张项目卡片标题左侧有方形选择框，可逐个勾选，也可用「全选 / 取消全选」；栏内实时显示「已选 N / M 个项目」，并提供「批量扫描」与「批量删除」。项目卡片采用两行紧凑布局：第一行是选择框、名称、生态徽标、单行路径（悬停看完整路径）与操作按钮，第二行内联显示最近扫描、状态、组件数与漏洞数，一屏可完整显示四条项目。
+项目页右上角的「添加项目」按钮用于展开/收起紧凑添加表单，默认收起，不占列表空间。项目列表卡片顶部内嵌批量操作栏：每张项目卡片标题左侧有方形选择框，可逐个勾选，也可用「全选 / 取消全选」；栏内实时显示「已选 N / M 个项目」，并提供「批量扫描」与「批量删除」。项目卡片采用两行紧凑布局：第一行是选择框、名称、全部已发现生态的徽标、单行路径（悬停看完整路径）与操作按钮，第二行内联显示最近扫描、状态、组件数与漏洞数，一屏可完整显示四条项目。
 
 项目卡片第二行显示最近扫描时间、状态、组件数与漏洞数；最近一次扫描失败时额外显示最近成功时间与失败原因，组件数与漏洞数仍来自上一次成功结果。界面只保留项目、影响面报告、漏洞库三个一级页签，不提供快照历史视图。
 

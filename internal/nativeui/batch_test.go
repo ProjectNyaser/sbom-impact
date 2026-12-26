@@ -7,15 +7,30 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"sbom-impact/internal/service"
+	"sbom-impact/internal/store"
 )
 
-func TestNativeBatchScanContinuesAcrossTabSwitch(t *testing.T) {
-	app := setupNative(t)
-	alpha, err := service.CreateProject(app.st, service.CreateInput{Name: "alpha", Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+func projectSummaryStatus(t *testing.T, st *store.Store, id int64) string {
+	t.Helper()
+	items, err := st.ListProjects()
 	if err != nil {
 		t.Fatal(err)
 	}
-	beta, err := service.CreateProject(app.st, service.CreateInput{Name: "beta", Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	for _, item := range items {
+		if item.ID == id {
+			return item.LastStatus
+		}
+	}
+	return ""
+}
+
+func TestNativeBatchScanContinuesAcrossTabSwitch(t *testing.T) {
+	app := setupNative(t)
+	alpha, err := service.CreateProject(app.st, service.CreateInput{Name: "alpha", Path: writeNativeNpmProject(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := service.CreateProject(app.st, service.CreateInput{Name: "beta", Path: writeNativeNpmProject(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,20 +83,17 @@ func TestNativeBatchScanContinuesAcrossTabSwitch(t *testing.T) {
 		if app.batchScanning.Peek() || app.batchProgress.Peek() != "" {
 			return false
 		}
-		pA, errA := app.st.GetProject(alpha.ID)
-		pB, errB := app.st.GetProject(beta.ID)
-		return errA == nil && errB == nil && pA != nil && pB != nil &&
-			pA.LastStatus == "success" && pB.LastStatus == "success"
+		return projectSummaryStatus(t, app.st, alpha.ID) == "success" && projectSummaryStatus(t, app.st, beta.ID) == "success"
 	})
 }
 
 func TestNativeBatchScanAndDelete(t *testing.T) {
 	app := setupNative(t)
-	alpha, err := service.CreateProject(app.st, service.CreateInput{Name: "alpha", Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	alpha, err := service.CreateProject(app.st, service.CreateInput{Name: "alpha", Path: writeNativeNpmProject(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	beta, err := service.CreateProject(app.st, service.CreateInput{Name: "beta", Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	beta, err := service.CreateProject(app.st, service.CreateInput{Name: "beta", Path: writeNativeNpmProject(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +143,8 @@ func TestNativeBatchScanAndDelete(t *testing.T) {
 		if app.batchScanning.Peek() {
 			return false
 		}
-		pA, errA := app.st.GetProject(alpha.ID)
-		pB, errB := app.st.GetProject(beta.ID)
-		return errA == nil && errB == nil && pA != nil && pB != nil &&
-			pA.LastStatus == "success" && pB.LastStatus == "success" &&
+		return projectSummaryStatus(t, app.st, alpha.ID) == "success" &&
+			projectSummaryStatus(t, app.st, beta.ID) == "success" &&
 			tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
 	})
 	if app.batchProgress.Peek() != "" {

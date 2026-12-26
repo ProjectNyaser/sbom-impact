@@ -21,25 +21,25 @@ func openTestStore(t *testing.T, name string) *store.Store {
 
 func TestImpactReportKeepsLastSuccessfulResultAfterFailure(t *testing.T) {
 	st := openTestStore(t, "failed-latest.db")
-	p, err := st.CreateProject("demo", `C:\demo-failed`, "npm")
+	p, err := st.CreateProject("demo", `C:\demo-failed`, []string{"npm"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sev := "high"
-	if err := st.SaveScanSuccess(p.ID, 1, "h1", "s1", []store.HitInput{{
+	if err := st.SaveScanSuccess(p.ID, "npm", 1, "h1", "s1", []store.HitInput{{
 		ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm", OsvID: "GHSA-kept", Severity: &sev,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveScanFailure(p.ID, "parse failed", "h2", "s2"); err != nil {
+	if err := st.SaveScanFailure(p.ID, "npm", "parse failed", "h2", "s2"); err != nil {
 		t.Fatal(err)
 	}
 	// A project that only ever failed has no current result.
-	never, err := st.CreateProject("never", `C:\never`, "npm")
+	never, err := st.CreateProject("never", `C:\never`, []string{"npm"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveScanFailure(never.ID, "first scan failed", "h3", "s3"); err != nil {
+	if err := st.SaveScanFailure(never.ID, "npm", "first scan failed", "h3", "s3"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,33 +66,39 @@ func TestImpactReportKeepsLastSuccessfulResultAfterFailure(t *testing.T) {
 
 func TestImpactReportReadsOnlyCurrentProjectHits(t *testing.T) {
 	st := openTestStore(t, "current-hits.db")
-	alpha, err := st.CreateProject("alpha", `C:\alpha`, "npm")
+	alpha, err := st.CreateProject("alpha", `C:\alpha`, []string{"npm", "pypi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	beta, err := st.CreateProject("beta", `C:\beta`, "npm")
+	beta, err := st.CreateProject("beta", `C:\beta`, []string{"npm"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sev := "high"
-	if err := st.SaveScanSuccess(alpha.ID, 2, "ha-1", "s1", []store.HitInput{
+	if err := st.SaveScanSuccess(alpha.ID, "npm", 2, "ha-1", "s1", []store.HitInput{
 		{ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm", OsvID: "GHSA-old", Severity: &sev},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveScanSuccess(beta.ID, 1, "hb-1", "s1", []store.HitInput{
+	if err := st.SaveScanSuccess(beta.ID, "npm", 1, "hb-1", "s1", []store.HitInput{
 		{ComponentName: "vue", ComponentVersion: "3.5.41", Ecosystem: "npm", OsvID: "GHSA-beta", Severity: &sev},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// alpha is rescanned: its old hit is replaced by the current one.
-	if err := st.SaveScanSuccess(alpha.ID, 1, "ha-2", "s1", []store.HitInput{
+	// alpha's npm is rescanned: only npm's old hit is replaced, and alpha's
+	// pypi hits belong to the same single project card.
+	if err := st.SaveScanSuccess(alpha.ID, "npm", 1, "ha-2", "s1", []store.HitInput{
 		{ComponentName: "axios", ComponentVersion: "1.0.0", Ecosystem: "npm", OsvID: "GHSA-current", Severity: &sev},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SaveScanSuccess(alpha.ID, "pypi", 1, "ha-py", "s1", []store.HitInput{
+		{ComponentName: "flask", ComponentVersion: "3.0.0", Ecosystem: "pypi", OsvID: "GHSA-alpha-pypi", Severity: &sev},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	// beta's latest attempt fails: its current result stays in the report.
-	if err := st.SaveScanFailure(beta.ID, "parse failed", "hb-2", "s2"); err != nil {
+	if err := st.SaveScanFailure(beta.ID, "npm", "parse failed", "hb-2", "s2"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,8 +106,8 @@ func TestImpactReportReadsOnlyCurrentProjectHits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if impact.Summary.Vulnerabilities != 2 || impact.Summary.Projects != 2 {
-		t.Fatalf("summary = %+v, want 2 vulnerabilities in 2 projects", impact.Summary)
+	if impact.Summary.Vulnerabilities != 3 || impact.Summary.Projects != 2 {
+		t.Fatalf("summary = %+v, want 3 vulnerabilities in 2 projects", impact.Summary)
 	}
 	got := map[string]int64{}
 	for _, item := range impact.Items {
@@ -110,7 +116,7 @@ func TestImpactReportReadsOnlyCurrentProjectHits(t *testing.T) {
 		}
 		got[item.OsvID] = item.Affected[0].ProjectID
 	}
-	if got["GHSA-current"] != alpha.ID || got["GHSA-beta"] != beta.ID {
+	if got["GHSA-current"] != alpha.ID || got["GHSA-beta"] != beta.ID || got["GHSA-alpha-pypi"] != alpha.ID {
 		t.Fatalf("report items = %v, want current hit of alpha and kept hit of beta", got)
 	}
 	if _, ok := got["GHSA-old"]; ok {
@@ -121,7 +127,7 @@ func TestImpactReportReadsOnlyCurrentProjectHits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(onlyAlpha.Items) != 1 || onlyAlpha.Items[0].OsvID != "GHSA-current" {
+	if len(onlyAlpha.Items) != 2 || onlyAlpha.Summary.Projects != 1 {
 		t.Fatalf("alpha report = %+v", onlyAlpha.Items)
 	}
 	onlyBeta, err := ImpactReport(st, Filters{ProjectID: &beta.ID})
@@ -135,13 +141,13 @@ func TestImpactReportReadsOnlyCurrentProjectHits(t *testing.T) {
 
 func TestImpactReportSeparatesMaliciousPackages(t *testing.T) {
 	st := openTestStore(t, "test.db")
-	p, err := st.CreateProject("demo", `C:\demo`, "npm")
+	p, err := st.CreateProject("demo", `C:\demo`, []string{"npm"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	high := "high"
 	unknown := "unknown"
-	if err := st.SaveScanSuccess(p.ID, 0, "h", "s", []store.HitInput{
+	if err := st.SaveScanSuccess(p.ID, "npm", 0, "h", "s", []store.HitInput{
 		{
 			ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm",
 			OsvID: "GHSA-test-lodash", Summary: strPtr("Prototype pollution in lodash"),
@@ -195,14 +201,14 @@ func TestImpactReportSeparatesMaliciousPackages(t *testing.T) {
 
 func TestImpactReportKeepsPerAffectedFixedVersions(t *testing.T) {
 	st := openTestStore(t, "per-aff-fixed.db")
-	p, err := st.CreateProject("multi", `C:\multi`, "npm")
+	p, err := st.CreateProject("multi", `C:\multi`, []string{"npm"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sev := "high"
 	fixA := "2.0.1"
 	fixB := "3.1.0"
-	if err := st.SaveScanSuccess(p.ID, 2, "h", "s", []store.HitInput{
+	if err := st.SaveScanSuccess(p.ID, "npm", 2, "h", "s", []store.HitInput{
 		{ComponentName: "pkg-a", ComponentVersion: "2.0.0", Ecosystem: "npm", OsvID: "GHSA-shared", Severity: &sev, FixedVersion: &fixA},
 		{ComponentName: "pkg-b", ComponentVersion: "3.0.0", Ecosystem: "npm", OsvID: "GHSA-shared", Severity: &sev, FixedVersion: &fixB},
 	}); err != nil {
