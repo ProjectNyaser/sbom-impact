@@ -63,12 +63,14 @@ sbom-impact/
 ├── AGENTS.md            # 给 AI 的项目说明书
 ├── README.md            # 项目简介与启动方式
 ├── go.mod               # module sbom-impact
-├── main.go              # 原生 UI 入口；常驻服务；日志/配置/托盘接线；index 子命令
-├── icon.go              # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
-├── tray.go              # 系统托盘控制器（打开主窗口 / 退出）
-├── generate_windows.go  # //go:generate：Windows 调用 tools/build 构建 bin/sbom-impact.exe（-H=windowsgui）
-├── generate_other.go    # //go:generate：其他平台输出 bin/sbom-impact
-├── assets/icon/         # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
+├── cmd/sbom-impact/     # 主程序入口（package main）
+│   ├── main.go          # 原生 UI 入口；常驻服务；日志/配置/托盘接线；index 子命令
+│   ├── tray.go          # 系统托盘控制器（打开主窗口 / 退出）
+│   ├── generate_windows.go # //go:generate：Windows 调用 tools/build 构建 bin/sbom-impact.exe（-H=windowsgui）
+│   └── generate_other.go   # //go:generate：其他平台输出 bin/sbom-impact
+├── assets/
+│   ├── icon.go          # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
+│   └── icon/            # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   ├── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -95,7 +97,7 @@ sbom-impact/
 
 ## 构建与运行
 
-从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中。`go generate ./...` 调用 `tools/build`：把根包暂存到 `obj/build-stage`，在那里用 `windres` 把 `assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`，再编译输出 `bin/sbom-impact.exe`，结束后清理暂存目录；源码树不落构建产物。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
+从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中。`go generate ./...` 调用 `tools/build`：把 `cmd/sbom-impact` 主包暂存到 `obj/build-stage`，在那里用 `windres` 把 `assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`，再编译输出 `bin/sbom-impact.exe`，结束后清理暂存目录；源码树不落构建产物。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
 
 数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物在 `bin/`，所以数据落在 `bin/data/`；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
 

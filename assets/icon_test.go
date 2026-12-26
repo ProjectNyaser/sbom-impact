@@ -1,4 +1,4 @@
-package main
+package assets
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 )
 
 func TestAppIconPNG(t *testing.T) {
-	data, err := appIconPNG()
+	data, err := AppIconPNG()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,15 +17,15 @@ func TestAppIconPNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("app icon is not a PNG: %v", err)
 	}
-	if cfg.Width != appIconSize || cfg.Height != appIconSize {
-		t.Fatalf("app icon is %dx%d, want %dx%d", cfg.Width, cfg.Height, appIconSize, appIconSize)
+	if cfg.Width != AppIconSize || cfg.Height != AppIconSize {
+		t.Fatalf("app icon is %dx%d, want %dx%d", cfg.Width, cfg.Height, AppIconSize, AppIconSize)
 	}
 }
 
 func TestIconAssetsAreNotBlank(t *testing.T) {
 	for name, load := range map[string]func() ([]byte, error){
-		"app":  appIconPNG,
-		"tray": trayIconPNG,
+		"app":  AppIconPNG,
+		"tray": TrayIconPNG,
 	} {
 		data, err := load()
 		if err != nil {
@@ -55,7 +55,7 @@ func TestIconAssetsAreNotBlank(t *testing.T) {
 }
 
 func TestWindowsIconResource(t *testing.T) {
-	ico, err := os.ReadFile("assets/icon/icon.ico")
+	ico, err := os.ReadFile("icon/icon.ico")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestWindowsIconResource(t *testing.T) {
 	if count < 4 {
 		t.Fatalf("icon.ico has %d images, want at least 4 sizes", count)
 	}
-	rc, err := os.ReadFile("assets/icon/app.rc")
+	rc, err := os.ReadFile("icon/app.rc")
 	if err != nil {
 		t.Fatal(err)
 	}

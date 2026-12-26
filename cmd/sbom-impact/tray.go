@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"sbom-impact/assets"
 )
 
 const (
@@ -40,7 +42,7 @@ func setupTray(openWindow func(), quit func()) (*trayHandle, error) {
 	if !mygo.App.IsReady() {
 		return nil, errors.New("tray: application is not ready; call setupTray from mygo.App.WhenReady")
 	}
-	icon, err := trayIconPNG()
+	icon, err := assets.TrayIconPNG()
 	if err != nil {
 		return nil, err
 	}
@@ -92,4 +94,3 @@ func newTrayMenu(openWindow, quit func()) *mygo.Menu {
 		{ID: "quit", Label: trayQuitLabel, Click: func(*mygo.MenuItem, *mygo.Window) { quit() }},
 	})
 }
-

@@ -1,8 +1,9 @@
 // Command build builds the Windows GUI executable in bin/.
 //
-// The root package is staged under obj/build-stage so windres can emit the
-// resource object next to the package without writing generated files into the
-// source tree. The staging directory is removed after the build.
+// The main package under cmd/sbom-impact is staged under obj/build-stage so
+// windres can emit the resource object next to the package without writing
+// generated files into the source tree. The staging directory is removed after
+// the build.
 package main
 
 import (
@@ -22,20 +23,21 @@ func main() {
 }
 
 func run() error {
-	root, err := os.Getwd()
+	root, err := findRoot()
 	if err != nil {
 		return err
 	}
+	packageDir := filepath.Join(root, "cmd", "sbom-impact")
 	stage := filepath.Join(root, "obj", "build-stage")
 	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(stage, "assets", "icon"), 0o755); err != nil {
+	if err := os.MkdirAll(stage, 0o755); err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
 
-	entries, err := os.ReadDir(root)
+	entries, err := os.ReadDir(packageDir)
 	if err != nil {
 		return err
 	}
@@ -44,12 +46,7 @@ func run() error {
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "generate_") {
 			continue
 		}
-		if err := copyFile(filepath.Join(root, name), filepath.Join(stage, name)); err != nil {
-			return err
-		}
-	}
-	for _, name := range []string{"icon-256.png", "tray-32.png"} {
-		if err := copyFile(filepath.Join(root, "assets", "icon", name), filepath.Join(stage, "assets", "icon", name)); err != nil {
+		if err := copyFile(filepath.Join(packageDir, name), filepath.Join(stage, name)); err != nil {
 			return err
 		}
 	}
@@ -72,6 +69,25 @@ func run() error {
 		return fmt.Errorf("go build: %w", err)
 	}
 	return nil
+}
+
+// findRoot walks up from the working directory (cmd/sbom-impact when invoked
+// through go generate) to the module root.
+func findRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("go.mod not found from %s", dir)
+		}
+		dir = parent
+	}
 }
 
 func runCommand(dir string, name string, args ...string) error {
