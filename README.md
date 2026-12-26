@@ -66,8 +66,8 @@ sbom-impact/
 ├── main.go              # 原生 UI 入口；常驻服务；日志/配置/托盘接线；index 子命令
 ├── icon.go              # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
 ├── tray.go              # 系统托盘控制器（打开主窗口 / 退出）
-├── generate_windows.go  # //go:generate：Windows 输出 sbom-impact.exe（-H=windowsgui）
-├── generate_other.go    # //go:generate：其他平台输出 sbom-impact
+├── generate_windows.go  # //go:generate：Windows 输出 bin/sbom-impact.exe（-H=windowsgui）
+├── generate_other.go    # //go:generate：其他平台输出 bin/sbom-impact
 ├── rsrc_windows_amd64.syso # Windows 资源：exe 图标与版本信息 1.0.0（已入库）
 ├── assets/icon/         # 图标源与生成器（generate_icon.py、icon-256.png、tray-32.png、icon.ico、app.rc）
 ├── docs/
@@ -87,33 +87,34 @@ sbom-impact/
 │   ├── nativeui/        # 原生 UI：项目、报告、漏洞库三个页签 + 项目内二级快照视图；项目批量选择/扫描/删除；页头常驻状态行与主题切换
 │   ├── osvindex/        # index 子命令逻辑（update / list）
 │   ├── paths/           # 数据根（环境变量 > exe 目录 > cwd）与 data/logs/app.log 轮转
-├── data/                # SQLite 数据库、各生态 OSV 数据、config.json、logs/（不入库）
-└── sbom-impact.exe      # 构建产物（不入库；拷到哪，data/ 就落在哪）
+└── bin/                 # 构建产物目录（不入库，仅保留 .gitkeep）
+    ├── sbom-impact.exe  # 构建产物（拷到哪，data/ 就落在哪）
+    └── data/            # SQLite 数据库、各生态 OSV 数据、config.json、logs/（不入库）
 ```
 
 ## 构建与运行
 
 从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 的 exe 图标与版本信息资源已预编译为 `rsrc_windows_amd64.syso` 入库。直接运行已构建的 exe 不需要任何运行时。只有重画图标时才需要运行 `python assets/icon/generate_icon.py`（依赖 Pillow 与 MSYS2 的 `windres`），它会同时重编该资源文件。
 
-数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物就在仓库根，所以 `data/` 落在仓库里；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
+数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物在 `bin/`，所以数据落在 `bin/data/`；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
 
 ```powershell
-# 1) 构建（执行 generate_*.go 里的 //go:generate，按当前 GOOS 选择：Windows 输出 sbom-impact.exe，其他平台输出 sbom-impact）
+# 1) 构建（执行 generate_*.go 里的 //go:generate，按当前 GOOS 选择：Windows 输出 bin/sbom-impact.exe，其他平台输出 bin/sbom-impact）
 go generate ./...
 
 # 2) 漏洞库数据准备（默认每个生态一个文件：data/osv/<id>.sqlite）
 #    窗口版 exe 是 GUI 子系统程序，PowerShell 里要接管道才会等它结束并捕获输出
-sbom-impact.exe index update --ecosystem all | Out-String      # 首次下载 all.zip，之后默认增量（或逗号分隔 id）
-sbom-impact.exe index list | Out-String                       # 表格列出各生态状态 / 记录数 / 条目数 / 文件大小
+bin\sbom-impact.exe index update --ecosystem all | Out-String  # 首次下载 all.zip，之后默认增量（或逗号分隔 id）
+bin\sbom-impact.exe index list | Out-String                   # 表格列出各生态状态 / 记录数 / 条目数 / 文件大小
 
 # 3) 运行（原生 UI，不监听端口）
-sbom-impact.exe
+bin\sbom-impact.exe
 
 # 4) 测试
 go test ./...
 ```
 
-`sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
+`sbom-impact.exe` 是单个可执行文件，按 Windows GUI 子系统构建（`-ldflags "-H=windowsgui"`）：直接运行打开原生窗口，不会带控制台窗口。带 `index …` 子命令时照常写继承的 stdout 并返回退出码，但 PowerShell 对 GUI 子系统程序默认不等待，所以命令行里要把输出接上管道，例如 `bin\sbom-impact.exe index list | Out-String`（或 `| Out-Host`），这样 PowerShell 会等它结束并拿到输出与 `$LASTEXITCODE`。
 
 ### index update 同步策略
 
@@ -129,12 +130,12 @@ go test ./...
 ### 环境变量与数据位置
 
 - 数据根：`SBOM_IMPACT_ROOT` 可显式指定；否则取 exe 所在目录（exe 拿不到时回退当前工作目录）。
-- 漏洞数据目录：默认 `data/osv/`，每个生态一个文件（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_DATA_DIR` 环境变量或 `--data-dir` 可覆盖。
-- 数据库：默认 `data/sbom_impact.db`，`DATABASE_URL=sqlite:///...` 可覆盖；旧的 `projects.ecosystem` CHECK 与旧 `snapshots` 缺的指纹列会在打开时自动迁移，旧数据保留。
+- 漏洞数据目录：默认 `data/osv/`（相对数据根；仓库内即 `bin/data/osv/`），每个生态一个文件（`npm.sqlite`、`pypi.sqlite`、`maven.sqlite`、`crates.io.sqlite` 等）；`OSV_DATA_DIR` 环境变量或 `--data-dir` 可覆盖。
+- 数据库：默认 `data/sbom_impact.db`（相对数据根；仓库内即 `bin/data/sbom_impact.db`），`DATABASE_URL=sqlite:///...` 可覆盖；旧的 `projects.ecosystem` CHECK 与旧 `snapshots` 缺的指纹列会在打开时自动迁移，旧数据保留。
 - 日志：`data/logs/app.log`，超过 1 MiB 轮转为 `app.log.1`；启动信息、托盘不可用、自动化错误都写这里。
 - 配置：可选 `data/config.json`，缺省 `{"poll_seconds": 60, "auto_update": true, "auto_update_hours": 6}`；文件里的字段覆盖默认值，环境变量再覆盖文件：`SBOM_IMPACT_AUTO_UPDATE=off`、`SBOM_IMPACT_POLL_SECONDS`、`SBOM_IMPACT_AUTO_UPDATE_HOURS`。非法 JSON 或非正数会在日志里报错并回退默认值。
 - 扫描时若该生态没有可读的 OSV 数据文件，扫描仍成功但带 `warning`：提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
-- 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `data/osv`）后运行 `go test ./internal/service -run TestRealDataProjects -v`。
+- 真实数据回归（npm/PyPI）：设置 `SBOM_IMPACT_REAL_DATA=1` 与 `SBOM_IMPACT_REAL_OSV_DATA`（指向 `bin/data/osv`）后运行 `go test ./internal/service -run TestRealDataProjects -v`。
 
 ### 常驻自动监视
 

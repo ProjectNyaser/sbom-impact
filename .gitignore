@@ -4,8 +4,8 @@
 .env.*.local
 
 # 构建产物
-/sbom-impact.exe
-/sbom-impact
+/bin/*
+!/bin/.gitkeep
 
 # 本地代理工作树
 .hana/

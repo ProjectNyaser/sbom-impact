@@ -277,9 +277,9 @@ flowchart TB
 
 ## 6.1 运行环境要求
 
-- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，按当前 GOOS 执行 `generate_windows.go`（`-H=windowsgui`，输出 `sbom-impact.exe`）或 `generate_other.go`（输出 `sbom-impact`）里的 `//go:generate` 指令，不依赖平台专用脚本或 Node；交叉编译可用 `GOOS=linux go generate ./...`（已验 linux / darwin 编译通过，运行时仍只在 Windows 上实机验证）；exe 图标与版本信息资源已预编译为 `rsrc_windows_amd64.syso` 入库，重画图标才需要运行 `assets/icon/generate_icon.py`（Pillow + windres）
+- **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，按当前 GOOS 执行 `generate_windows.go`（`-H=windowsgui`，输出 `bin/sbom-impact.exe`）或 `generate_other.go`（输出 `bin/sbom-impact`）里的 `//go:generate` 指令，不依赖平台专用脚本或 Node；交叉编译可用 `GOOS=linux go generate ./...`（已验 linux / darwin 编译通过，运行时仍只在 Windows 上实机验证）；exe 图标与版本信息资源已预编译为 `rsrc_windows_amd64.syso` 入库，重画图标才需要运行 `assets/icon/generate_icon.py`（Pillow + windres）
 - **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；拷到任意可写目录即可，`data/` 自动落在 exe 旁边；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，执行 `generate_windows.go` / `generate_other.go` 里的 `//go:generate go build ...`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
-- **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录（不嗅探开发标记，开发时 exe 建在仓库根），业务库 `data/sbom_impact.db`、日志 `data/logs/app.log`（1 MiB 轮转）与可选配置 `data/config.json` 都在数据根下，不纳入版本管理
+- **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录（不嗅探开发标记，开发时 exe 建在 `bin/`），业务库 `data/sbom_impact.db`、日志 `data/logs/app.log`（1 MiB 轮转）与可选配置 `data/config.json` 都在数据根下，不纳入版本管理
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新（手动 `index update` / 漏洞库页，或常驻服务每 `auto_update_hours`（默认 6 小时）对已就绪生态的自动增量更新，`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 可关闭定时更新），每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
 - **图形环境**：界面由 MyGO 原生绘制，不依赖浏览器、WebView 或系统 WebView2 Runtime；系统托盘可用时关窗隐藏到托盘继续运行常驻服务，托盘左键或菜单打开主窗口、菜单退出；托盘不可用时关窗即退出；窗口/任务栏、托盘与 exe 使用统一自定义图标（深墨圆角方块 + 暖纸立方体包 + 橙色闪电），exe 属性带版本信息 1.0.0
 
@@ -292,27 +292,27 @@ flowchart TB
 git clone https://github.com/ProjectNyaser/sbom-impact.git
 cd sbom-impact
 
-# 2. 可选：从源码构建（go generate 按 GOOS 执行 //go:generate：Windows 输出 sbom-impact.exe，其他平台输出 sbom-impact）
+# 2. 可选：从源码构建（go generate 按 GOOS 执行 //go:generate：Windows 输出 bin/sbom-impact.exe，其他平台输出 bin/sbom-impact）
 #    只需要 Go 1.27+；直接使用预构建 exe 可跳过此步
 go generate ./...
 
-# 3. 准备本地 OSV 数据（默认目录 data/osv，每生态一个 SQLite 文件）
+# 3. 准备本地 OSV 数据（默认目录 data/osv，相对数据根；仓库内为 bin/data/osv，每生态一个 SQLite 文件）
 #    首次更新下载该生态 all.zip 并写入单文件（全部 16 个生态体积取决于网络）
 #    注意：PowerShell 下命令末尾接 | Out-String，才会等窗口版 exe 结束并捕获输出
-sbom-impact.exe index update --ecosystem all | Out-String
+bin\sbom-impact.exe index update --ecosystem all | Out-String
 
 #    或只准备某个生态
-sbom-impact.exe index update --ecosystem maven,go,crates.io
+bin\sbom-impact.exe index update --ecosystem maven,go,crates.io
 
 #    之后日常更新默认轻量增量（流式读 modified_id.csv 到 MAX(records.modified) 停）；
 #    距上次全量对比满 7 天自动走完整 CSV diff；--force / --full 强制全量重建
-sbom-impact.exe index update --ecosystem all
+bin\sbom-impact.exe index update --ecosystem all
 
 #    查看各生态状态、记录数、条目数与文件大小
-sbom-impact.exe index list
+bin\sbom-impact.exe index list
 
 # 4. 运行（原生 UI，不监听端口）
-sbom-impact.exe
+bin\sbom-impact.exe
 ```
 
 补充说明：
@@ -327,7 +327,7 @@ sbom-impact.exe
 
 ## 6.3 访问方式与演示账号
 
-- **访问方式**：无需浏览器与端口地址，双击 `sbom-impact.exe` 打开 MyGO 窗口即用；数据落在 exe 旁边的 `data/`；程序运行期间常驻服务自动对账并在锁文件或漏洞库变化时重扫，页头状态行显示上次检查时间；关窗隐藏到系统托盘继续运行，托盘菜单「打开主窗口」恢复窗口、「退出」才结束进程。
+- **访问方式**：无需浏览器与端口地址，双击 `bin\sbom-impact.exe` 打开 MyGO 窗口即用；数据落在 exe 旁边的 `data/`；程序运行期间常驻服务自动对账并在锁文件或漏洞库变化时重扫，页头状态行显示上次检查时间；关窗隐藏到系统托盘继续运行，托盘菜单「打开主窗口」恢复窗口、「退出」才结束进程。
 - **演示账号**：MVP 无需登录，打开窗口即用；首次使用（空库）时项目页会说明添加项目后会自动下载对应生态的漏洞库，也保留「下载全部 16 个生态（约 320 MB）」按钮；到项目列表页点「选择文件夹…」或输入本地项目路径（自动识别生态，可手动覆盖），添加后常驻服务只下载该项目生态的库并自动扫描，也可点「扫描」立即生成快照并查看影响面报告与项目内快照视图。
 
 ---

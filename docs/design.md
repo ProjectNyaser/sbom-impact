@@ -24,7 +24,7 @@ flowchart LR
 
 - 桌面端：纯 Go + MyGO 单进程应用，无 cgo，不监听端口。MyGO 原生 UI 直接绘制三个一级页签（项目、影响面报告、漏洞库）与项目内二级快照视图，无 WebView、无前端构建链。
 - 常驻自动化：窗口运行期间同一进程内运行 `internal/automation`，启动先对账，之后每 `poll_seconds`（默认 60 秒）比对项目锁文件指纹与该生态 OSV 戳，变化才重扫；每 `auto_update_hours`（默认 6 小时）对已有本地数据库的生态做一次增量更新，更新后自动重扫受影响项目；运行状态显示在窗口页头。窗口关闭时若托盘可用则隐藏到托盘继续运行，托盘菜单可打开主窗口或退出；托盘不可用则关窗即退出。
-- 运行环境约定：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd（不嗅探开发标记；开发时 exe 建在仓库根）；配置 `data/config.json` + 环境变量；日志 `data/logs/app.log` 1 MiB 轮转；原生 UI 默认跟随系统（系统浅色用暖纸、深色用青夜），页头一个主题图标按钮按 跟随系统 → 浅色 → 深色 循环并同步窗口外观来源。
+- 运行环境约定：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd（不嗅探开发标记；开发时 exe 建在 `bin/`）；配置 `data/config.json` + 环境变量；日志 `data/logs/app.log` 1 MiB 轮转；原生 UI 默认跟随系统（系统浅色用暖纸、深色用青夜），页头一个主题图标按钮按 跟随系统 → 浅色 → 深色 循环并同步窗口外观来源。
 - 服务层与逻辑层：`internal/service` 提供项目添加与扫描，界面直接调用；`internal/ecosystem` 注册表提供生态解析、规范化、版本比较与 PURL。
 - 数据层：SQLite 存项目、快照、漏洞命中；每个生态一个本地 OSV SQLite 文件（`data/osv/<id>.sqlite`，只存同步状态 `records` 与匹配用 `vulns`，不存原始 JSON），由 `index update / list` 管理；`index update` 默认流式增量同步，满 7 天或 `--force` 走全量流程。
 - 不依赖外部服务，扫描与查看报告全程离线。
@@ -250,5 +250,5 @@ type ScanResult struct {
 6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值与文件名不变。
 7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`modified_id.csv` 以 `ETag` / `Last-Modified` 做条件请求，未变时 304 跳过正文；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
 8. 常驻自动化在进程内以单 goroutine 运行，不另起进程、不做系统服务；去重靠指纹：`snapshots.source_hash`（锁文件内容 sha256）与 `osv_stamp`（`MAX(records.modified)|COUNT(*)`）都没变就不写新快照；手动「扫描」始终追加新快照；项目使用缺失生态时只为该生态下载 `all.zip`（添加项目后立即触发、启动时补查已有项目、失败后至少隔 1 小时重试），下载后自动扫描；周期自动更新只针对已有本地数据库的生态；手动更新与自动更新共用同一把互斥锁（`App.indexMu`）；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新（监视与重扫照常）。
-9. 生产路径解析不嗅探开发标记：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd；开发时构建产物就建在仓库根，发布时 exe 拷到哪数据就落在哪；日志写 `data/logs/app.log`；配置放 `data/config.json` 并允许环境变量覆盖；窗口关闭时托盘可用则隐藏到托盘保持常驻服务运行，托盘不可用则随窗口退出；界面主题（暖纸/青夜）只影响原生 UI token，不改变业务数据。
+9. 生产路径解析不嗅探开发标记：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd；开发时构建产物就建在 `bin/`，发布时 exe 拷到哪数据就落在哪；日志写 `data/logs/app.log`；配置放 `data/config.json` 并允许环境变量覆盖；窗口关闭时托盘可用则隐藏到托盘保持常驻服务运行，托盘不可用则随窗口退出；界面主题（暖纸/青夜）只影响原生 UI token，不改变业务数据。
 10. MAL 恶意包与 CVE/GHSA 一同接入但不混入严重级别量表：按 `MAL-` 前缀识别，匹配和报告统一记为 `malicious`（旧快照里的 `unknown` 在报告层归一化，无需重建库），排在严重之前；无修复版本时界面显示「无修复版本（建议移除）」。

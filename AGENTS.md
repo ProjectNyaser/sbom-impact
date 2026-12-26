@@ -18,6 +18,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 分层（仓库根）：
 
+- `bin/` 构建产物目录（不入库，仅保留 `.gitkeep`；`bin/sbom-impact.exe` 与 `bin/data/` 同级，拷到哪数据就落在哪）
 - `main.go` 窗口入口（`ui.View(app.View)` 原生 UI；`paths.OpenLog` 重定向日志、`config.Load` 读配置并驱动 automation 间隔、`setupTray` 托盘与关窗隐藏到托盘；`index` 子命令）
 - `tray.go` 系统托盘控制器（`setupTray(openWindow, quit)`，左键或菜单打开主窗口，菜单退出；创建失败记日志并退回关窗即退出）
 - `icon.go` 内嵌 `assets/icon/icon-256.png`（窗口/任务栏）与 `assets/icon/tray-32.png`（托盘）并校验尺寸；`assets/icon/generate_icon.py` 重画 PNG/ICO 并调 `windres` 重编 `rsrc_windows_amd64.syso`（exe 图标与版本信息 1.0.0，已入库）；重画图标需要 Pillow 与 windres，日常构建只需要 Go
@@ -39,15 +40,15 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 数据准备与同步：
 
-- `sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff] [--data-dir dir]`：默认轻量增量（流式读 modified_id.csv，到 `MAX(records.modified)` 水位线停；带 `csv_etag` / `csv_last_modified` 条件请求，304 直接跳过）；首次/`--force` 走 all.zip 全量单事务（records.modified 优先取 all.zip JSON 的 modified，缺失才回退 CSV；全量不写 CSV 校验值，下一次增量重新建立 ETag）；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
-- `sbom-impact.exe index list [--data-dir dir]`：表格列出各生态状态（就绪/未准备）、记录数、条目数、文件大小
-- `OSV_DATA_DIR` 环境变量或 `--data-dir` 指定数据目录，默认 `data/osv`
+- `bin\sbom-impact.exe index update [--ecosystem all|id,id] [--force|--full] [--full-diff] [--data-dir dir]`：默认轻量增量（流式读 modified_id.csv，到 `MAX(records.modified)` 水位线停；带 `csv_etag` / `csv_last_modified` 条件请求，304 直接跳过）；首次/`--force` 走 all.zip 全量单事务（records.modified 优先取 all.zip JSON 的 modified，缺失才回退 CSV；全量不写 CSV 校验值，下一次增量重新建立 ETag）；距上次全量对比满 7 天或 `--full-diff` 走完整 CSV diff（含远端删除清理）
+- `bin\sbom-impact.exe index list [--data-dir dir]`：表格列出各生态状态（就绪/未准备）、记录数、条目数、文件大小
+- `OSV_DATA_DIR` 环境变量或 `--data-dir` 指定数据目录，默认 `data/osv`（相对数据根；仓库内为 `bin/data/osv`）
 - exe 按 Windows GUI 子系统构建；PowerShell 对 GUI 子系统程序默认不等待，命令行中请把输出接到管道（如 `... | Out-String`），这样能等待并拿到 `$LASTEXITCODE`
 
 构建与运行：
 
-- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 为 `go build -trimpath -ldflags=-H=windowsgui -o sbom-impact.exe .`，其他平台为 `go build -trimpath -o sbom-impact .`；产物在仓库根，不入库；Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）；exe 图标与 `VERSIONINFO` 1.0.0 来自已入库的 `rsrc_windows_amd64.syso`
-- 运行：`sbom-impact.exe`（数据根 = exe 所在目录；开发时就是仓库根，所以 `data/` 落在仓库里）
+- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 为 `go build -trimpath -ldflags=-H=windowsgui -o bin/sbom-impact.exe .`，其他平台为 `go build -trimpath -o bin/sbom-impact .`；产物在 `bin/`，不入库；Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）；exe 图标与 `VERSIONINFO` 1.0.0 来自已入库的 `rsrc_windows_amd64.syso`
+- 运行：`bin\sbom-impact.exe`（数据根 = exe 所在目录；开发时就是 `bin/`，所以 `bin/data/` 落在 exe 旁边）
 - 日志：`data/logs/app.log`（超 1 MiB 轮转）；配置：`data/config.json`（可选）与环境变量
 - 测试：`go test ./...`；静态检查 `go vet ./...`
 
@@ -78,5 +79,5 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - 扫描：`warning` 非空时表示本次未做漏洞匹配（如该生态本地 OSV 漏洞库未准备，提示到「漏洞库」页一键更新或运行 `index update`）
 - 常驻自动化：启动对账后在进程内单 goroutine 运行；每 `poll_seconds` 比对 `service.Fingerprint` 与最近一次尝试（含失败）快照的 `source_hash`/`osv_stamp`，相同就跳过、不同才调 `service.ScanProject`（自动扫描也写指纹，失败快照同样写）；手动「扫描」按钮始终追加新快照；按需首次下载：项目使用缺失的生态时只为该生态下载 `all.zip`（添加项目触发 `Trigger()`，启动时对已有项目补查；同一生态失败后至少隔 1 小时再试），下载后自动扫描；周期更新只对 `osv.DataAvailable(id)` 的生态调用 `UpdateEcosystem`，不批量下载未准备生态；手动更新与自动更新经 `App.UpdateIndex` 共用一把互斥锁；`Notify` 只在观察状态变化时回调，整轮无新错误完成才清空 `LastError`；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭周期自动更新
 - 托盘与生命周期：`setupTray` 成功时关窗改为隐藏窗口并保持进程与常驻服务运行，托盘左键/菜单「打开主窗口」恢复窗口，菜单「退出」调 `mygo.App.Quit()`；托盘不可用时不拦截关窗，进程随窗口退出
-- 数据根与配置：`paths.Root()` = `SBOM_IMPACT_ROOT` > exe 目录 > cwd（不嗅探 `AGENTS.md` 等开发标记；开发时 exe 建在仓库根）；`config.Load(root)` 默认 60s / true / 6h，`data/config.json` 覆盖默认，环境变量再覆盖；日志 `data/logs/app.log` 1 MiB 轮转
+- 数据根与配置：`paths.Root()` = `SBOM_IMPACT_ROOT` > exe 目录 > cwd（不嗅探 `AGENTS.md` 等开发标记；开发时 exe 建在 `bin/`）；`config.Load(root)` 默认 60s / true / 6h，`data/config.json` 覆盖默认，环境变量再覆盖；日志 `data/logs/app.log` 1 MiB 轮转
 - 添加项目：路径可选文件夹或手输；路径变化时自动识别生态，只按各生态实际支持的入口文件匹配（固定顺序见 `internal/ecosystem/detect.go` 与 README），成功切换下拉并显示「已识别：<id>（<evidence>）」，失败提示「未能识别生态，请手动选择」且不改当前生态；手动改下拉后同一路径不再覆盖，路径变化时重新识别。
