@@ -17,7 +17,7 @@
 
 现实中，一个开发者通常同时维护多个本地项目，npm 与 Python 混用。现有工具各自为战：npm audit 只扫描当前 npm 项目，pip-audit 只扫描 Python 项目，结果散落在不同终端里；OSV-Scanner 以单仓库命令行扫描为主；Dependabot 绑定 GitHub 平台。想在同一个地方看到所有项目的漏洞情况，只能手工汇总。
 
-我们在本机做了实测：对单个 npm 项目运行 npm audit 耗时约 8.9 秒，得到 11 个漏洞，其中 10 个是传递依赖；Python 项目的 requirements.txt 往往没有锁定精确版本，pip-audit 会直接拒绝匹配。归纳起来，现有做法有四个痛点：结果分散，没有跨项目统一视图；项目多了容易漏扫；只有漏洞列表，缺少按项目、组件、漏洞聚合的影响面与优先级；扫描结果不留存，难以回看历次扫描的漏洞命中变化。
+我们在本机做了实测：对单个 npm 项目运行 npm audit 耗时约 8.9 秒，得到 11 个漏洞，其中 10 个是传递依赖；Python 项目的 requirements.txt 往往没有锁定精确版本，pip-audit 会直接拒绝匹配。归纳起来，现有做法有四个痛点：结果分散，没有跨项目统一视图；项目多了容易漏扫；只有漏洞列表，缺少按项目、组件、漏洞聚合的影响面与优先级；扫描结果散落在各工具里，换一个项目就要重新对照，难以在本机持续掌握多个项目当前的风险状态。
 
 ## 2.2 开发意义
 
@@ -230,7 +230,7 @@ flowchart TB
 
 ## 5.2 核心功能代码说明
 
-核心闭环由 `internal/service/service.go` 的 `ScanProject` 串起来：它遍历项目下的 `project_ecosystems`，逐个调用 `ScanProjectEcosystem` 并聚合组件数、命中数与警告。以下摘录 `ScanProjectEcosystem` 的主要步骤（开头查项目与生态、结尾构造警告略）：
+核心闭环由 `internal/service/service.go` 的 `ScanProject` 串起来：它遍历项目下的 `project_ecosystems`，逐个调用 `ScanProjectEcosystem` 并聚合组件数、命中数与警告。以下摘录 `ScanProjectEcosystem` 的主要步骤（开头查项目与生态、结尾构造返回略）：
 
 ```go
 	sourceHash, osvStamp := Fingerprint(*project, ecosystemID)
@@ -250,24 +250,14 @@ flowchart TB
 		if err != nil {
 			return ScanResult{}, err
 		}
-	} else {
-		text := MissingOSVWarning
-		warning = &text
 	}
+	// 漏洞库未准备时命中保持为空，warning 记录 MissingOSVWarning
 
 	hitInputs := make([]store.HitInput, 0, len(hits))
-	for _, hit := range hits {
-		summary := hit.Summary
-		severity := hit.Severity
+	for _, h := range hits {
 		hitInputs = append(hitInputs, store.HitInput{
-			ComponentName:    hit.ComponentName,
-			ComponentVersion: hit.ComponentVersion,
-			Ecosystem:        hit.Ecosystem,
-			OsvID:            hit.OsvID,
-			Summary:          &summary,
-			Severity:         &severity,
-			FixedVersion:     hit.FixedVersion,
-			OsvURL:           hit.OsvURL,
+			ComponentName: h.ComponentName, ComponentVersion: h.ComponentVersion, Ecosystem: h.Ecosystem,
+			OsvID: h.OsvID, Summary: &h.Summary, Severity: &h.Severity, FixedVersion: h.FixedVersion, OsvURL: h.OsvURL,
 		})
 	}
 	if err := st.SaveScanSuccess(project.ID, ecosystemID, len(components), sourceHash, osvStamp, hitInputs); err != nil {
@@ -292,7 +282,7 @@ flowchart TB
 ## 6.1 运行环境要求
 
 - **操作系统**：Windows（实测 Windows 11 + PowerShell 7）；构建入口为 Go 自带的 `go generate ./...`，按当前 GOOS 执行 `cmd/sbom-impact/generate_windows.go`（`-H=windowsgui`，输出 `bin/sbom-impact.exe`）或 `generate_other.go`（输出 `bin/sbom-impact`）里的 `//go:generate` 指令，不依赖平台专用脚本或 Node；交叉编译可用 `GOOS=linux go generate ./...`（已验 linux / darwin 编译通过，运行时仍只在 Windows 上实机验证）；exe 图标与版本信息资源在构建期由 `tools/build` 在 `obj/build-stage` 调用 `windres` 从 `cmd/sbom-impact/assets/icon/app.rc` 生成 `rsrc_windows_amd64.syso`（不落源码树），Windows 构建需要 `windres` 在 PATH 中
-- **运行环境**：预构建的单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；拷到任意可写目录即可，`data/` 自动落在 exe 旁边；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，执行 `cmd/sbom-impact/generate_windows.go` / `generate_other.go` 里的 `//go:generate`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
+- **运行环境**：构建产物是单个 `sbom-impact.exe`（Windows GUI 子系统，`-ldflags "-H=windowsgui"`）直接运行，不带控制台窗口，不需要安装 Go 或其他运行时；仓库不跟踪 `bin/`，从源码运行时按 6.2 先构建，拿到预构建 exe 时可跳过构建直接运行；拷到任意可写目录即可，`data/` 自动落在 exe 旁边；同一个可执行文件带 `index` 子命令时照常写继承的 stdout 并返回退出码（PowerShell 对 GUI 子系统程序默认不等待，命令末尾接 `| Out-String` 即可等待并拿到输出与退出码）；从源码构建（`go generate ./...`，执行 `cmd/sbom-impact/generate_windows.go` / `generate_other.go` 里的 `//go:generate`，见 6.2）需要 Go 1.27 及以上（实测 1.27.5）
 - **数据库**：SQLite 由纯 Go 驱动 `modernc.org/sqlite` 编译进 exe，无需单独安装；数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录（不嗅探开发标记，开发时 exe 建在 `bin/`），业务库 `data/sbom_impact.db`、日志 `data/logs/app.log`（1 MiB 轮转）与可选配置 `data/config.json` 都在数据根下，不纳入版本管理
 - **漏洞数据**：不随分发包携带；运行期从 OSV 官方数据源按生态更新（手动 `index update` / 漏洞库页，或常驻服务每 `auto_update_hours`（默认 6 小时）对已就绪生态的自动增量更新，`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 可关闭定时更新），每个生态一个本地 SQLite 文件 `data/osv/<id>.sqlite`（只存同步状态与匹配用漏洞行，不留原始 JSON），扫描时不联网
 - **图形环境**：界面由 MyGO 原生绘制，不依赖浏览器、WebView 或系统 WebView2 Runtime；系统托盘可用时关窗隐藏到托盘继续运行常驻服务，托盘左键或菜单打开主窗口、菜单退出；托盘不可用时关窗即退出；窗口/任务栏、托盘与 exe 使用统一自定义图标（深墨圆角方块 + 暖纸立方体包 + 橙色闪电），exe 属性带版本信息 1.0.0
@@ -306,8 +296,9 @@ flowchart TB
 git clone https://github.com/ProjectNyaser/sbom-impact.git
 cd sbom-impact
 
-# 2. 可选：从源码构建（go generate 按 GOOS 执行 //go:generate：Windows 输出 bin/sbom-impact.exe，其他平台输出 bin/sbom-impact）
-#    只需要 Go 1.27+；直接使用预构建 exe 可跳过此步
+# 2. 从源码构建（仓库不跟踪 bin/，干净 clone 后先执行此步）
+#    go generate 按 GOOS 执行 //go:generate：Windows 输出 bin/sbom-impact.exe，其他平台输出 bin/sbom-impact
+#    只需要 Go 1.27+；Windows 还需 windres 在 PATH 中；如另拿到预构建 exe，可放到 bin/ 跳过此步
 go generate ./...
 
 # 3. 准备本地 OSV 数据（默认目录 data/osv，相对数据根；仓库内为 bin/data/osv，每生态一个 SQLite 文件）
