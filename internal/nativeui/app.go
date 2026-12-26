@@ -60,14 +60,13 @@ type App struct {
 	batchProgress      *ui.Signal[string]
 	batchGen           uint64
 
-	reportSeq       uint64
-	reportData      *ui.Signal[report.Impact]
-	reportError     *ui.Signal[string]
-	filterProject   *ui.Signal[string]
-	filterSeverity  *ui.Signal[string]
-	filterOSV       *ui.Signal[string]
-	filterComponent *ui.Signal[string]
-	expanded        *ui.Signal[string]
+	reportSeq      uint64
+	reportData     *ui.Signal[report.Impact]
+	reportError    *ui.Signal[string]
+	filterProject  *ui.Signal[string]
+	filterSeverity *ui.Signal[string]
+	filterQuery    *ui.Signal[string]
+	expanded       *ui.Signal[string]
 
 	addFormOpen *ui.Signal[bool]
 
@@ -131,8 +130,7 @@ func New(st *store.Store) *App {
 		reportError:        ui.NewSignal(""),
 		filterProject:      ui.NewSignal(""),
 		filterSeverity:     ui.NewSignal(""),
-		filterOSV:          ui.NewSignal(""),
-		filterComponent:    ui.NewSignal(""),
+		filterQuery:        ui.NewSignal(""),
 		expanded:           ui.NewSignal(""),
 		addFormOpen:        ui.NewSignal(false),
 		indexRows:          ui.NewSignalFunc([]IndexRow{}, nil),
@@ -154,10 +152,9 @@ func New(st *store.Store) *App {
 }
 
 type filterKey struct {
-	project   string
-	severity  string
-	osv       string
-	component string
+	project  string
+	severity string
+	query    string
 }
 
 func filtersFromKey(k filterKey) report.Filters {
@@ -171,21 +168,15 @@ func filtersFromKey(k filterKey) report.Filters {
 		severity := k.severity
 		filters.Severity = &severity
 	}
-	if osv := strings.TrimSpace(k.osv); osv != "" {
-		filters.OsvID = &osv
-	}
-	if component := strings.TrimSpace(k.component); component != "" {
-		filters.Component = &component
-	}
+	filters.Query = strings.TrimSpace(k.query)
 	return filters
 }
 
 func (a *App) currentFilters() report.Filters {
 	return filtersFromKey(filterKey{
-		project:   a.filterProject.Peek(),
-		severity:  a.filterSeverity.Peek(),
-		osv:       a.filterOSV.Peek(),
-		component: a.filterComponent.Peek(),
+		project:  a.filterProject.Peek(),
+		severity: a.filterSeverity.Peek(),
+		query:    a.filterQuery.Peek(),
 	})
 }
 
@@ -374,8 +365,7 @@ func (a *App) toggleExpanded(osvID string) {
 func (a *App) resetFilters() {
 	a.filterProject.Set("")
 	a.filterSeverity.Set("")
-	a.filterOSV.Set("")
-	a.filterComponent.Set("")
+	a.filterQuery.Set("")
 }
 
 // projectIDOptions returns "" (all projects) and each project ID as a string.

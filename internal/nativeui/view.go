@@ -290,8 +290,8 @@ func (a *App) reportPane(c *ui.Context) {
 				cancelText = nil
 			}
 		}
-		// Project and severity apply at once; the two text filters wait 300 ms
-		// after the last keystroke.
+		// Project and severity apply at once; the unified search box waits
+		// 300 ms after the last keystroke.
 		ui.Watch(func() filterKey {
 			return filterKey{project: a.filterProject.Get(), severity: a.filterSeverity.Get()}
 		}, func(_, _ filterKey) {
@@ -302,7 +302,7 @@ func (a *App) reportPane(c *ui.Context) {
 			a.reloadReport(a.currentFilters())
 		})
 		ui.Watch(func() filterKey {
-			return filterKey{osv: a.filterOSV.Get(), component: a.filterComponent.Get()}
+			return filterKey{query: a.filterQuery.Get()}
 		}, func(_, _ filterKey) {
 			if disposed {
 				return
@@ -350,11 +350,11 @@ func (a *App) reportPane(c *ui.Context) {
 			filterControl("严重级别：", func() {
 				ui.SelectNamed(a.filterSeverity, severityOptions(), severityOptionName).Label("严重级别").Style(s.Width(140), s.Height(32))
 			})
-			filterControl("漏洞 ID：", func() {
-				ui.TextInput(a.filterOSV).Placeholder("精确匹配，如 GHSA-xxxx").Label("漏洞 ID").Style(s.Width(210), s.Height(32))
-			})
-			filterControl("组件名：", func() {
-				ui.TextInput(a.filterComponent).Placeholder("精确匹配，如 vue").Label("组件名").Style(s.Width(170), s.Height(32))
+			filterControl("搜索：", func() {
+				ui.TextInput(a.filterQuery).
+					Placeholder("漏洞 ID、组件、项目、摘要…").
+					Label("搜索").
+					Style(s.Width(320), s.Height(32))
 			})
 			ui.Spacer()
 			ui.Button("重置筛选").Style(s.Height(32)).OnClick(a.resetFilters)

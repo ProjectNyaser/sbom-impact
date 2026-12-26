@@ -36,10 +36,10 @@ flowchart LR
 | 页面 | 实现 | 职责 |
 | --- | --- | --- |
 | 项目列表 | `internal/nativeui` 项目页 | 项目卡片（可显示多个生态徽标）、添加项目（选择文件夹或输入路径；只读预览将接入的全部生态，零候选禁用；按项目添加）、异步扫描、删除确认、显示最近扫描状态 |
-| 影响面报告 | `internal/nativeui` 报告页 | 汇总数字、按项目/严重级别/OSV ID/组件筛选、漏洞详情展开、升级建议 |
+| 影响面报告 | `internal/nativeui` 报告页 | 汇总数字、按项目/严重级别筛选、统一搜索（漏洞 ID/组件/版本/生态/摘要/项目名）、漏洞详情展开、升级建议 |
 | 漏洞库 | `internal/nativeui` 漏洞库页 | 列出全部内置生态的 OSV 单文件状态（就绪 / 未准备）、记录数、文件大小，单行更新、一键更新与进度/错误提示 |
 
-原生 UI 的项目与漏洞列表都用 `ui.List` 虚拟化，文本筛选 300ms 防抖，单项目扫描在后台 goroutine 执行并在切页/关窗时丢弃回调，批量扫描改用根 context 在切页后继续并保留进度；漏洞库页同步任务同样在 goroutine 执行并禁用重入。
+原生 UI 的项目与漏洞列表都用 `ui.List` 虚拟化，报告页统一搜索框 300ms 防抖，单项目扫描在后台 goroutine 执行并在切页/关窗时丢弃回调，批量扫描改用根 context 在切页后继续并保留进度；漏洞库页同步任务同样在 goroutine 执行并禁用重入。
 
 ### 2.2 桌面端分层
 
@@ -195,7 +195,7 @@ erDiagram
 | `st.SaveScanFailure(...)` | `internal/store` | 只更新该生态最近尝试状态/错误/指纹，保留其上次成功结果 | 项目 id、生态 id、错误文案、指纹 | `error` |
 | `st.ProjectScanFingerprint(id, ecosystem)` | `internal/store` | 读取该生态最近一次尝试的指纹 | 项目 id、生态 id | `sourceHash, osvStamp, ok, error` |
 | `st.HitsForProjects(projectID)` | `internal/store` | 读取全部或单个项目的当前有效命中（仅最近成功过的项目） | 项目 id 或 nil | `[]Hit`、`error` |
-| `report.ImpactReport(st, filters)` | `internal/report` | 影响面报告（读取各项目当前有效命中；失败但上次成功的项目仍参与） | `Filters{ProjectID, Severity, OsvID, Component}` | `Impact{Summary, Items}`、`error` |
+| `report.ImpactReport(st, filters)` | `internal/report` | 影响面报告（读取各项目当前有效命中；失败但上次成功的项目仍参与；`Query` 不区分大小写匹配漏洞 ID/组件/版本/生态/摘要/项目名） | `Filters{ProjectID, Severity, Query}` | `Impact{Summary, Items}`、`error` |
 | `report.VulnDetail(st, osvID)` | `internal/report` | 单个漏洞的详情与受影响项目 | OSV ID | `*Item`、`error` |
 | `osv.UpdateEcosystem(id, opts)` | `internal/osv` | 更新一个生态的本地 OSV 单文件（轻量增量 / 全量 diff / `--force`） | `UpdateOptions{DataDir, BaseURL, Client, Out, Progress, Force, ForceDiff, Now}` | `UpdateResult`、`error` |
 | `osv.DataStatusFor(id)` | `internal/osv` | 该生态漏洞库状态（存在、可读、记录数、条目数、字节数） | 生态 id | `DataStatus` |

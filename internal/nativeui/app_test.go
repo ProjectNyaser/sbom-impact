@@ -230,8 +230,8 @@ func TestNativeAddScanReportDelete(t *testing.T) {
 		t.Fatalf("severity labels: %q", tt.Texts())
 	}
 
-	// Filter by component name (debounced 300 ms).
-	if err := tt.Focus("组件名"); err != nil {
+	// Filter with the unified search box (debounced 300 ms).
+	if err := tt.Focus("搜索"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("vue")
@@ -391,6 +391,30 @@ func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
 	if !tt.HasText("demo-pypi · flask 3.0.3") {
 		t.Fatalf("affected row: %q", tt.Texts())
 	}
+
+	// Unified search matches component names and summaries with one input.
+	if err := tt.Click("重置筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Focus("搜索"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("flask")
+	waitFor(t, tt, "unified component search", func() bool {
+		return tt.HasText("PYSEC-test-flask") && !tt.HasText("GHSA-test-lodash") && !tt.HasText("GHSA-test-vue")
+	})
+	if err := tt.Click("重置筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Focus("搜索"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("prototype")
+	waitFor(t, tt, "unified summary search", func() bool {
+		return tt.HasText("GHSA-test-lodash") && !tt.HasText("GHSA-test-vue") && !tt.HasText("PYSEC-test-flask")
+	})
 	if untracked := tt.Untracked(); len(untracked) > 0 {
 		t.Fatalf("untracked reads: %v", untracked)
 	}

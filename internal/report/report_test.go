@@ -199,6 +199,58 @@ func TestImpactReportSeparatesMaliciousPackages(t *testing.T) {
 	}
 }
 
+func TestImpactReportUnifiedQueryMatchesIdComponentProjectAndSummary(t *testing.T) {
+	st := openTestStore(t, "query.db")
+	alpha, err := st.CreateProject("Alpha App", `C:\alpha`, []string{"npm", "pypi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	high := "high"
+	if err := st.SaveScanSuccess(alpha.ID, "npm", 1, "h", "s", []store.HitInput{
+		{
+			ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm",
+			OsvID: "GHSA-test-lodash", Summary: strPtr("Prototype pollution in lodash"),
+			Severity: &high,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveScanSuccess(alpha.ID, "pypi", 1, "h2", "s", []store.HitInput{
+		{
+			ComponentName: "flask", ComponentVersion: "3.0.3", Ecosystem: "pypi",
+			OsvID: "PYSEC-test-flask", Summary: strPtr("Flask issue"), Severity: &high,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		query string
+		want  []string
+	}{
+		{"LODASH", []string{"GHSA-test-lodash"}},
+		{"ghsa-", []string{"GHSA-test-lodash"}},
+		{"alpha app", []string{"GHSA-test-lodash", "PYSEC-test-flask"}},
+		{"prototype", []string{"GHSA-test-lodash"}},
+		{"flask", []string{"PYSEC-test-flask"}},
+		{"no-such-vuln", []string{}},
+	}
+	for _, tc := range cases {
+		impact, err := ImpactReport(st, Filters{Query: tc.query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(impact.Items) != len(tc.want) {
+			t.Fatalf("query %q items = %+v, want %v", tc.query, impact.Items, tc.want)
+		}
+		for i, id := range tc.want {
+			if impact.Items[i].OsvID != id {
+				t.Fatalf("query %q item %d = %s, want %s", tc.query, i, impact.Items[i].OsvID, id)
+			}
+		}
+	}
+}
+
 func TestImpactReportKeepsPerAffectedFixedVersions(t *testing.T) {
 	st := openTestStore(t, "per-aff-fixed.db")
 	p, err := st.CreateProject("multi", `C:\multi`, []string{"npm"})

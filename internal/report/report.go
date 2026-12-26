@@ -51,8 +51,9 @@ type Impact struct {
 type Filters struct {
 	ProjectID *int64
 	Severity  *string
-	OsvID     *string
-	Component *string
+	// Query is matched case-insensitively as a substring against each hit's
+	// OSV ID, component, version, ecosystem, summary and project name.
+	Query string
 }
 
 func severityOf(v *string) string {
@@ -90,6 +91,7 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 	if filters.Severity != nil {
 		severityFilter = strings.ToLower(*filters.Severity)
 	}
+	query := strings.ToLower(strings.TrimSpace(filters.Query))
 	type dedupeKey struct {
 		projectID int64
 		component string
@@ -104,10 +106,7 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 		if severityFilter != "" && severityOf(sev) != severityFilter {
 			continue
 		}
-		if filters.OsvID != nil && *filters.OsvID != "" && hit.OsvID != *filters.OsvID {
-			continue
-		}
-		if filters.Component != nil && *filters.Component != "" && hit.ComponentName != *filters.Component {
+		if !hitMatchesQuery(hit, projectNames[hit.ProjectID], query) {
 			continue
 		}
 		pid := hit.ProjectID
@@ -150,6 +149,22 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 	return items, nil
 }
 
+func hitMatchesQuery(hit store.Hit, projectName, query string) bool {
+	if query == "" {
+		return true
+	}
+	fields := []string{hit.OsvID, hit.ComponentName, hit.ComponentVersion, hit.Ecosystem, projectName}
+	if hit.Summary != nil {
+		fields = append(fields, *hit.Summary)
+	}
+	for _, field := range fields {
+		if strings.Contains(strings.ToLower(field), query) {
+			return true
+		}
+	}
+	return false
+}
+
 func ImpactReport(st *store.Store, filters Filters) (Impact, error) {
 	items, err := collect(st, filters)
 	if err != nil {
@@ -186,12 +201,14 @@ func ImpactReport(st *store.Store, filters Filters) (Impact, error) {
 }
 
 func VulnDetail(st *store.Store, osvID string) (*Item, error) {
-	items, err := collect(st, Filters{OsvID: &osvID})
+	items, err := collect(st, Filters{Query: osvID})
 	if err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
-		return nil, nil
+	for i := range items {
+		if items[i].OsvID == osvID {
+			return &items[i], nil
+		}
 	}
-	return &items[0], nil
+	return nil, nil
 }
