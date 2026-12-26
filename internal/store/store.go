@@ -19,7 +19,7 @@ const projectsTable = `
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
-    path TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
     ecosystem TEXT NOT NULL,
     created_at TEXT NOT NULL,
     last_attempt_at TEXT NOT NULL DEFAULT '',
@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS projects (
     last_success_at TEXT NOT NULL DEFAULT '',
     component_count INTEGER NOT NULL DEFAULT 0,
     source_hash TEXT NOT NULL DEFAULT '',
-    osv_stamp TEXT NOT NULL DEFAULT ''
+    osv_stamp TEXT NOT NULL DEFAULT '',
+    UNIQUE (path, ecosystem)
 )`
 
 const hitsTable = `
@@ -57,8 +58,8 @@ const (
 	StatusFailed  = "failed"
 )
 
-// ErrDuplicatePath reports a UNIQUE constraint violation on projects.path.
-var ErrDuplicatePath = errors.New("project path already exists")
+// ErrDuplicatePath reports a UNIQUE constraint violation on (path, ecosystem).
+var ErrDuplicatePath = errors.New("project path and ecosystem already exist")
 
 // ErrProjectNotFound reports an operation on a project id that does not exist.
 var ErrProjectNotFound = errors.New("project not found")
@@ -165,6 +166,9 @@ func migrate(db *sql.DB) error {
 	}
 	if _, err := db.Exec(hitsIndexes); err != nil {
 		return fmt.Errorf("init indexes: %w", err)
+	}
+	if err := migrateProjectsPathEcosystemUnique(db); err != nil {
+		return fmt.Errorf("migrate projects (path, ecosystem) unique: %w", err)
 	}
 	return nil
 }
@@ -391,6 +395,101 @@ SELECT id, name, path, ecosystem, created_at FROM projects`); err != nil {
 	return tx.Commit()
 }
 
+// migrateProjectsPathEcosystemUnique rebuilds a projects table that still has a
+// single-column UNIQUE constraint on path. The 12-column shape, ids, scan state
+// and fingerprints are preserved; vulnerability_hits foreign keys stay intact
+// because foreign_keys is disabled outside the rebuild transaction.
+func migrateProjectsPathEcosystemUnique(db *sql.DB) error {
+	legacy, err := hasSingleColumnPathUnique(db)
+	if err != nil || !legacy {
+		return err
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
+		return err
+	}
+	defer func() { _, _ = db.Exec("PRAGMA foreign_keys = ON") }()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	ddl := strings.Replace(projectsTable, "CREATE TABLE IF NOT EXISTS projects", "CREATE TABLE projects_new", 1)
+	if _, err := tx.Exec(ddl); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO projects_new (" + projectColumns + ") SELECT " + projectColumns + " FROM projects"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DROP TABLE projects"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("ALTER TABLE projects_new RENAME TO projects"); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+		return err
+	}
+	rows, err := db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return errors.New("foreign key violation after projects migration")
+	}
+	return rows.Err()
+}
+
+func hasSingleColumnPathUnique(db *sql.DB) (bool, error) {
+	rows, err := db.Query("PRAGMA index_list(projects)")
+	if err != nil {
+		return false, err
+	}
+	var uniqueIndexes []string
+	for rows.Next() {
+		var seq, unique, partial int
+		var name, origin string
+		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if unique == 1 {
+			uniqueIndexes = append(uniqueIndexes, name)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	for _, index := range uniqueIndexes {
+		quoted := strings.ReplaceAll(index, `"`, `""`)
+		info, err := db.Query(`PRAGMA index_info("` + quoted + `")`)
+		if err != nil {
+			return false, err
+		}
+		var columns []string
+		for info.Next() {
+			var seqno, cid int
+			var column string
+			if err := info.Scan(&seqno, &cid, &column); err != nil {
+				info.Close()
+				return false, err
+			}
+			columns = append(columns, column)
+		}
+		if err := info.Close(); err != nil {
+			return false, err
+		}
+		if len(columns) == 1 && columns[0] == "path" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
 // ---------- projects ----------
@@ -449,8 +548,8 @@ func (s *Store) GetProject(id int64) (*Project, error) {
 	return p, nil
 }
 
-func (s *Store) GetProjectByPath(path string) (*Project, error) {
-	p, err := scanProject(s.db.QueryRow("SELECT "+projectColumns+" FROM projects WHERE path = ?", path))
+func (s *Store) GetProjectByPathEcosystem(path, ecosystem string) (*Project, error) {
+	p, err := scanProject(s.db.QueryRow("SELECT "+projectColumns+" FROM projects WHERE path = ? AND ecosystem = ?", path, ecosystem))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

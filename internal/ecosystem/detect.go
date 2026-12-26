@@ -17,20 +17,31 @@ var detectOrder = []string{
 	"maven", "go", "github-actions",
 }
 
-// Detect guesses the ecosystem of a project directory from supported lockfiles.
-// It returns the registered ecosystem id, the matched file relative to root,
-// and whether anything matched.
-func Detect(root string) (id string, evidence string, ok bool) {
+// Detection describes one ecosystem detected from a supported file in root.
+type Detection struct {
+	ID       string
+	Evidence string
+}
+
+// DetectCandidates returns every ecosystem with a supported file in root, in
+// detectOrder. Each ecosystem appears once, using its first matching file in
+// Lockfiles() and sorted glob order, relative to root with slash separators.
+func DetectCandidates(root string) []Detection {
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return "", "", false
+		return nil
 	}
+	var candidates []Detection
 	for _, id := range detectOrder {
 		eco := Get(id)
 		if eco == nil {
 			continue
 		}
+		found := false
 		for _, pattern := range eco.Lockfiles() {
+			if found {
+				break
+			}
 			matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
 			if err != nil || len(matches) == 0 {
 				continue
@@ -45,9 +56,21 @@ func Detect(root string) (id string, evidence string, ok bool) {
 				if err != nil {
 					rel = filepath.Base(match)
 				}
-				return eco.ID(), filepath.ToSlash(rel), true
+				candidates = append(candidates, Detection{ID: eco.ID(), Evidence: filepath.ToSlash(rel)})
+				found = true
+				break
 			}
 		}
 	}
-	return "", "", false
+	return candidates
+}
+
+// Detect guesses the ecosystem of a project directory from supported lockfiles.
+// It returns the first DetectCandidates result.
+func Detect(root string) (id string, evidence string, ok bool) {
+	candidates := DetectCandidates(root)
+	if len(candidates) == 0 {
+		return "", "", false
+	}
+	return candidates[0].ID, candidates[0].Evidence, true
 }

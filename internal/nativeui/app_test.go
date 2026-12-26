@@ -273,15 +273,6 @@ func TestNativeSelectEcosystemAndFailedScan(t *testing.T) {
 	tt := ui.NewTester(app.View, 1280, 820)
 	openAddForm(t, tt)
 
-	// Choose pypi in the ecosystem select (shown as "pip").
-	if err := tt.Click("npm"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("pip"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	if err := tt.Focus("本地路径"); err != nil {
 		t.Fatal(err)
 	}
@@ -309,18 +300,8 @@ func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
 	tt := ui.NewTester(app.View, 1280, 820)
 	openAddForm(t, tt)
 
-	// Add both projects.
-	for i, item := range []struct{ path, ecosystem string }{{npmDir, "npm"}, {pypiDir, "pypi"}} {
-		if i == 1 {
-			if err := tt.Click("npm"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			if err := tt.Click("pip"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-		}
+	// Add both projects; each path auto-detects its ecosystem.
+	for _, item := range []struct{ path, ecosystem string }{{npmDir, "npm"}, {pypiDir, "pypi"}} {
 		if err := tt.Focus("本地路径"); err != nil {
 			t.Fatal(err)
 		}

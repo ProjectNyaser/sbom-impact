@@ -799,3 +799,127 @@ func TestProjectScanFingerprintWithoutAttempts(t *testing.T) {
 		t.Fatalf("unknown project fingerprint ok=%v err=%v", ok, err)
 	}
 }
+
+func TestSamePathDifferentEcosystemAllowedAndCascadeIsPerRecord(t *testing.T) {
+	st := openTestStore(t)
+	npm, err := st.CreateProject("demo", "E:/Projects/mixed", "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pypi, err := st.CreateProject("demo", "E:/Projects/mixed", "pypi")
+	if err != nil || pypi.ID == npm.ID {
+		t.Fatalf("same path pypi: %+v, err=%v", pypi, err)
+	}
+	if _, err := st.CreateProject("again", "E:/Projects/mixed", "npm"); !errors.Is(err, ErrDuplicatePath) {
+		t.Fatalf("duplicate (path, ecosystem) error = %v, want ErrDuplicatePath", err)
+	}
+	if got, err := st.GetProjectByPathEcosystem("E:/Projects/mixed", "pypi"); err != nil || got == nil || got.ID != pypi.ID {
+		t.Fatalf("GetProjectByPathEcosystem pypi = %+v, %v", got, err)
+	}
+	if err := st.SaveScanSuccess(npm.ID, 1, "h-npm", "s-npm", []HitInput{{ComponentName: "lodash", ComponentVersion: "1", Ecosystem: "npm", OsvID: "GHSA-npm"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveScanSuccess(pypi.ID, 1, "h-pypi", "s-pypi", []HitInput{{ComponentName: "flask", ComponentVersion: "1", Ecosystem: "pypi", OsvID: "GHSA-pypi"}}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.DeleteProject(npm.ID); err != nil || !ok {
+		t.Fatalf("delete npm: %v %v", ok, err)
+	}
+	if n := countRows(t, st, "SELECT COUNT(*) FROM vulnerability_hits WHERE project_id = ?", npm.ID); n != 0 {
+		t.Fatalf("deleted npm left %d hits", n)
+	}
+	if n := countRows(t, st, "SELECT COUNT(*) FROM vulnerability_hits WHERE project_id = ?", pypi.ID); n != 1 {
+		t.Fatalf("pypi hits affected by npm delete: %d", n)
+	}
+}
+
+func TestOpenMigratesSinglePathUniqueAndPreservesStateHitsAndCascade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "path-unique.db")
+	openLegacyDB(t, path, `
+CREATE TABLE projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    ecosystem TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_attempt_at TEXT NOT NULL DEFAULT '',
+    last_status TEXT NOT NULL DEFAULT '',
+    last_error TEXT,
+    last_success_at TEXT NOT NULL DEFAULT '',
+    component_count INTEGER NOT NULL DEFAULT 0,
+    source_hash TEXT NOT NULL DEFAULT '',
+    osv_stamp TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE vulnerability_hits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    component_name TEXT NOT NULL,
+    component_version TEXT NOT NULL,
+    ecosystem TEXT NOT NULL,
+    osv_id TEXT NOT NULL,
+    summary TEXT,
+    severity TEXT,
+    fixed_version TEXT,
+    osv_url TEXT
+);
+CREATE INDEX idx_hits_project ON vulnerability_hits(project_id);
+CREATE INDEX idx_hits_osv ON vulnerability_hits(osv_id);
+INSERT INTO projects (id, name, path, ecosystem, created_at, last_attempt_at, last_status, last_success_at, component_count, source_hash, osv_stamp)
+VALUES (7, 'mixed', 'E:/Projects/mixed', 'npm', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z', 'success', '2026-12-21T00:00:00Z', 3, 'hash-7', 'stamp-7');
+INSERT INTO vulnerability_hits (project_id, component_name, component_version, ecosystem, osv_id) VALUES (7, 'lodash', '4.17.20', 'npm', 'GHSA-npm');
+`)
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	pnpm, err := st.GetProject(7)
+	if err != nil || pnpm == nil || pnpm.SourceHash != "hash-7" || pnpm.OsvStamp != "stamp-7" || pnpm.ComponentCount != 3 {
+		t.Fatalf("migrated project state = %+v, err=%v", pnpm, err)
+	}
+	pypi, err := st.CreateProject("mixed", "E:/Projects/mixed", "pypi")
+	if err != nil || pypi.ID == 7 {
+		t.Fatalf("create pypi after migration: %+v, err=%v", pypi, err)
+	}
+	if _, err := st.CreateProject("dup", "E:/Projects/mixed", "npm"); !errors.Is(err, ErrDuplicatePath) {
+		t.Fatalf("duplicate npm after migration = %v, want ErrDuplicatePath", err)
+	}
+	if err := st.SaveScanSuccess(pypi.ID, 1, "h-p", "s-p", []HitInput{{ComponentName: "flask", ComponentVersion: "3", Ecosystem: "pypi", OsvID: "GHSA-pypi"}}); err != nil {
+		t.Fatal(err)
+	}
+	var fkEnabled int
+	if err := st.db.QueryRow("PRAGMA foreign_keys").Scan(&fkEnabled); err != nil || fkEnabled != 1 {
+		t.Fatalf("foreign_keys pragma = %d, err=%v", fkEnabled, err)
+	}
+	rows, err := st.db.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows.Next() {
+		rows.Close()
+		t.Fatal("foreign_key_check reported violations")
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatalf("idempotent reopen: %v", err)
+	}
+
+	if ok, err := st.DeleteProject(7); err != nil || !ok {
+		t.Fatalf("delete migrated npm: %v %v", ok, err)
+	}
+	if n := countRows(t, st, "SELECT COUNT(*) FROM vulnerability_hits WHERE project_id = 7"); n != 0 {
+		t.Fatalf("cascade left old npm hits: %d", n)
+	}
+	if n := countRows(t, st, "SELECT COUNT(*) FROM vulnerability_hits WHERE project_id = ?", pypi.ID); n != 1 {
+		t.Fatalf("pypi hits lost after deleting npm: %d", n)
+	}
+}

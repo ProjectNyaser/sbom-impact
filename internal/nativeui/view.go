@@ -3,6 +3,7 @@ package nativeui
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -16,8 +17,12 @@ import (
 
 const filterDebounce = 300 * time.Millisecond
 
-func ecosystemOptions() []string {
-	return ecosystem.IDs()
+func candidateOptions(candidates []ecosystem.Detection) []string {
+	options := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		options = append(options, candidate.ID)
+	}
+	return options
 }
 
 func ecosystemDisplayName(id string) string {
@@ -171,9 +176,30 @@ func (a *App) projectsPane(c *ui.Context) {
 						})
 					})
 					field("生态", func() {
-						ui.SelectNamed(a.formEcosystem, ecosystemOptions(), ecosystemDisplayName).Label("生态")
+						ui.Show(func() bool { return len(a.formCandidates.Get()) == 1 }, func() {
+							ui.Text(func() string {
+								candidates := a.formCandidates.Get()
+								if len(candidates) != 1 {
+									return ""
+								}
+								return fmt.Sprintf("%s（%s）", ecosystemDisplayName(candidates[0].ID), candidates[0].ID)
+							})
+						})
+						ui.Show(func() bool { return len(a.formCandidates.Get()) > 1 }, func() {
+							ui.SelectNamed(a.formEcosystem, func() []string {
+								return candidateOptions(a.formCandidates.Peek())
+							}, ecosystemDisplayName).Label("生态")
+						})
+						ui.Show(func() bool { return len(a.formCandidates.Get()) == 0 }, func() {
+							ui.Text("未识别").Style(mutedStyle)
+						})
 					})
-					ui.PrimaryButton("添加项目").OnClick(a.addProject)
+					ui.PrimaryButton("添加项目").
+						Disabled(func() bool {
+							return strings.TrimSpace(a.formPath.Get()) == "" ||
+								len(a.formCandidates.Get()) == 0 || a.formEcosystem.Get() == ""
+						}).
+						OnClick(a.addProject)
 				})
 				ui.Show(func() bool { return a.formDetectHint.Get() != "" }, func() {
 					ui.Text(a.formDetectHint).Style(mutedStyle)
@@ -191,7 +217,7 @@ func (a *App) projectsPane(c *ui.Context) {
 		ui.Show(func() bool { return len(a.projects.Get()) == 0 }, func() {
 			ui.Column().Style(cardStyle).Children(func() {
 				ui.Text("还没有接入任何项目").Style(s.FontWeight(s.Semibold))
-				ui.Text("点击右上角「添加项目」展开表单，填写本地路径并选择生态；添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
+				ui.Text("点击右上角「添加项目」展开表单，填写本地路径，自动识别生态；添加后点击卡片上的「扫描」即可生成 SBOM 并匹配本地漏洞库。").Style(mutedStyle)
 			})
 		}, func() {
 			ui.Column().Style(listCard).Children(func() {

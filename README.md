@@ -46,15 +46,20 @@ OpenSSF Malicious Packages 的报告以 `MAL-*` 的 ID 混在各生态 OSV feed 
 
 ## 添加项目与生态自动识别
 
-添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.Detect` 自动识别生态（`internal/ecosystem/detect.go`），成功时切换生态下拉并显示如「已识别：npm（package-lock.json）」的提示（evidence 为相对项目根目录的命中文件）；无法识别时提示「未能识别生态，请手动选择」，当前生态保持不变。仍可手动修改生态下拉：同一路径不会重复识别覆盖手动选择，路径再次变化时重新识别。
+添加项目时可在「本地路径」旁点「选择文件夹…」，也可以直接输入或粘贴路径。选择文件夹或路径变化后，原生 UI 调用 `ecosystem.DetectCandidates` 收集所有命中的生态候选（`internal/ecosystem/detect.go`，evidence 为相对项目根目录的命中文件）：
 
-识别只覆盖各生态解析器真正支持的入口文件，不再把 `package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器读不了的文件当成可识别证据。跨生态按固定顺序检查，命中即停：
+- 单一候选：只读显示识别结果与「已识别：<id>（<evidence>）」提示，不需要手动选生态；
+- 多个候选：只在下拉里列出检测到的候选供选择，并提示「同一路径可按不同生态分别添加」；
+- 零候选：提示「未找到支持的依赖声明文件，无法扫描」并禁用「添加项目」；
+- 同一路径允许按不同生态各添加一条项目记录（`projects` 唯一键为 `(path, ecosystem)`），重复同路径 + 同生态才拒绝；项目卡片用生态徽标区分。
+
+识别只覆盖各生态解析器真正支持的入口文件，不再把 `package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器读不了的文件当成可识别证据。跨生态按固定顺序收集候选（决定候选顺序）：
 
 npm → pypi → crates.io → rubygems → packagist → nuget → hex → pub → swifturl → cran → hackage → opam → julia → maven → go → github-actions。
 
-同一生态内按解析器读取顺序检查：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各只有一个入口文件。glob 命中按文件名排序取第一个，evidence 返回相对项目根的斜杠路径。
+同一生态内按解析器读取顺序检查，只取第一个命中：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各只有一个入口文件。glob 命中按文件名排序取第一个，evidence 返回相对项目根的斜杠路径。
 
-例如目录同时有 `pom.xml` 和 `Cargo.lock` 时识别为 crates.io；只有 `package.json` 时返回未识别并提示手动选择，因为 npm 解析器只读 `package-lock.json` 与 `pnpm-lock.yaml`。空目录、不存在的路径或传入文件路径返回未识别。
+例如目录同时有 `pom.xml` 和 `Cargo.lock` 时返回 crates.io、maven 两个候选；只有 `package.json` 时零候选并禁止添加，因为 npm 解析器只读 `package-lock.json` 与 `pnpm-lock.yaml`。空目录、不存在的路径或传入文件路径返回空候选。
 
 ## 目录结构
 

@@ -12,7 +12,7 @@ import (
 
 func (a *App) initPickerHooks() {
 	a.pickDirFn = defaultPickDir
-	a.detectFn = ecosystem.Detect
+	a.detectFn = ecosystem.DetectCandidates
 }
 
 func defaultPickDir() (string, error) {
@@ -72,14 +72,26 @@ func (a *App) detectPath(raw string) {
 	}
 	a.lastDetectPath = path
 	if path == "" {
+		a.formCandidates.Set(nil)
+		a.formEcosystem.Set("")
 		a.formDetectHint.Set("")
 		return
 	}
-	id, evidence, ok := a.detectFn(path)
-	if !ok {
-		a.formDetectHint.Set("未能识别生态，请手动选择")
+	candidates := a.detectFn(path)
+	a.formCandidates.Set(candidates)
+	if len(candidates) == 0 {
+		a.formEcosystem.Set("")
+		a.formDetectHint.Set("未找到支持的依赖声明文件，无法扫描")
 		return
 	}
-	a.formEcosystem.Set(id)
-	a.formDetectHint.Set(fmt.Sprintf("已识别：%s（%s）", id, evidence))
+	a.formEcosystem.Set(candidates[0].ID)
+	if len(candidates) == 1 {
+		a.formDetectHint.Set(fmt.Sprintf("已识别：%s（%s）", candidates[0].ID, candidates[0].Evidence))
+		return
+	}
+	parts := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		parts = append(parts, fmt.Sprintf("%s（%s）", candidate.ID, candidate.Evidence))
+	}
+	a.formDetectHint.Set("检测到多个生态，请选择：" + strings.Join(parts, "、") + "。同一路径可按不同生态分别添加")
 }

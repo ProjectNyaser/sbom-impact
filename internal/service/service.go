@@ -21,7 +21,7 @@ import (
 var (
 	ErrPathMissing     = errors.New("路径不存在")
 	ErrNotDir          = errors.New("路径不是目录")
-	ErrDuplicatePath   = errors.New("该项目路径已存在")
+	ErrDuplicatePath   = errors.New("该路径与生态已存在")
 	ErrProjectNotFound = errors.New("项目不存在")
 )
 
@@ -57,12 +57,26 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 	if real, err := filepath.EvalSymlinks(resolved); err == nil {
 		resolved = real
 	}
-	existing, err := st.GetProjectByPath(resolved)
+	existing, err := st.GetProjectByPathEcosystem(resolved, in.Ecosystem)
 	if err != nil {
 		return store.Project{}, err
 	}
 	if existing != nil {
 		return store.Project{}, ErrDuplicatePath
+	}
+	candidates := ecosystem.DetectCandidates(resolved)
+	if len(candidates) == 0 {
+		return store.Project{}, errors.New("未找到支持的依赖声明文件，无法扫描")
+	}
+	matched := false
+	for _, candidate := range candidates {
+		if candidate.ID == in.Ecosystem {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return store.Project{}, fmt.Errorf("生态 %s 未找到受支持的依赖声明文件", in.Ecosystem)
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {

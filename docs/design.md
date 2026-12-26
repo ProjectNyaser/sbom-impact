@@ -35,7 +35,7 @@ flowchart LR
 
 | 页面 | 实现 | 职责 |
 | --- | --- | --- |
-| 项目列表 | `internal/nativeui` 项目页 | 项目卡片、添加项目（选择文件夹或输入路径，自动识别生态并可手动覆盖）、异步扫描、删除确认、显示最近扫描状态 |
+| 项目列表 | `internal/nativeui` 项目页 | 项目卡片、添加项目（选择文件夹或输入路径；自动识别候选，单候选只读、多候选才在候选中选、零候选禁用；同一路径可按不同生态分别添加）、异步扫描、删除确认、显示最近扫描状态 |
 | 影响面报告 | `internal/nativeui` 报告页 | 汇总数字、按项目/严重级别/OSV ID/组件筛选、漏洞详情展开、升级建议 |
 | 漏洞库 | `internal/nativeui` 漏洞库页 | 列出全部内置生态的 OSV 单文件状态（就绪 / 未准备）、记录数、文件大小，单行更新、一键更新与进度/错误提示 |
 
@@ -71,13 +71,13 @@ flowchart LR
 
 ### 2.4 项目目录与生态自动识别
 
-添加项目时「本地路径」旁提供「选择文件夹…」，调用 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，结果通过 `c.Post` 回 UI 线程，弹窗期间按钮禁用；取消不改变表单，错误显示在表单错误区。选择文件夹与手输/粘贴路径变化都会触发 `ecosystem.Detect(root)`，成功时设置 `formEcosystem` 并显示「已识别：<id>（<evidence>）」，失败显示「未能识别生态，请手动选择」且保留当前生态；空路径清除提示。
+添加项目时「本地路径」旁提供「选择文件夹…」，调用 `mygo.Dialog.Open`（`Directory: true`）在 goroutine 中打开，结果通过 `c.Post` 回 UI 线程，弹窗期间按钮禁用；取消不改变表单，错误显示在表单错误区。选择文件夹与手输/粘贴路径变化都会触发 `ecosystem.DetectCandidates(root)`：单候选自动选中并只读显示「已识别：<id>（<evidence>）」；多候选只展示候选下拉（默认第一个）并提示可按不同生态分别添加；零候选清空生态、提示「未找到支持的依赖声明文件，无法扫描」并禁用添加；空路径清除候选与提示。同一路径可按不同生态分别添加，重复同路径同生态由 `(path, ecosystem)` 唯一键拒绝。
 
-识别只检查各生态解析器真正支持的入口文件，命中即停。跨生态顺序在 `detect.go` 的 `detectOrder` 中固定为：
+识别只检查各生态解析器真正支持的入口文件；`DetectCandidates` 按 `detect.go` 的 `detectOrder` 收集所有命中生态（顺序即候选顺序），每个生态只返回第一个命中文件：
 
 npm → pypi → crates.io → rubygems → packagist → nuget → hex → pub → swifturl → cran → hackage → opam → julia → maven → go → github-actions。
 
-同一生态内严格按该组件 `Lockfiles()` 的顺序检查：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各一个入口文件。`package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器不支持的文件不再作为识别证据。按上述顺序逐条 glob，多个 glob 命中按文件名排序取第一个；evidence 返回相对项目根的斜杠路径。空目录、不存在的路径、文件路径均返回未识别。手动修改生态下拉后同一路径不再触发识别覆盖，路径变化时才重新识别。
+同一生态内严格按该组件 `Lockfiles()` 的顺序检查：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各一个入口文件。`package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器不支持的文件不再作为识别证据。按上述顺序逐条 glob，多个 glob 命中按文件名排序取第一个；evidence 返回相对项目根的斜杠路径。空目录、不存在的路径、文件路径均无候选。路径不变时不重复检测，候选下拉选择不会被页面重绘覆盖；路径变化重新检测并重置为首候选。`Detect` 保留为 `DetectCandidates` 首项包装。
 
 ## 3. 核心数据库表结构与 ER 图
 
@@ -122,7 +122,7 @@ erDiagram
 | --- | --- | --- | --- |
 | id | INTEGER | 是 | 主键，自增 |
 | name | TEXT | 是 | 项目显示名，默认取目录名 |
-| path | TEXT | 是 | 本地项目绝对路径，唯一 |
+| path | TEXT | 是 | 本地项目绝对路径；与 ecosystem 组成 `(path, ecosystem)` 唯一约束（同路径可按不同生态各存一条） |
 | ecosystem | TEXT | 是 | 生态注册表 id：`npm` / `pypi` / `maven` / `go` / `crates.io` / `rubygems` / `packagist` / `nuget` 等（旧库打开时自动迁移去掉 npm/pypi CHECK） |
 | created_at | DATETIME | 是 | 添加时间，ISO 8601 UTC |
 | last_attempt_at | DATETIME | 是 | 最近一次扫描尝试时间，ISO 8601 UTC；未扫描为空串 |
@@ -185,7 +185,7 @@ erDiagram
 | `osv.DataStatusFor(id)` | `internal/osv` | 该生态漏洞库状态（存在、可读、记录数、条目数、字节数） | 生态 id | `DataStatus` |
 | `osv.DataStamp(id)` | `internal/osv` | 该生态漏洞库的变化戳 `MAX(records.modified)|COUNT(*)`，不可读时为空串 | 生态 id | `string` |
 | `service.Fingerprint(project)` | `internal/service` | 项目指纹：锁文件内容 sha256 + 该生态 OSV 戳 | `store.Project` | `sourceHash, osvStamp` |
-| `ecosystem.Detect(root)` | `internal/ecosystem` | 目录自动识别生态 | 项目目录 | `id, evidence, ok` |
+| `ecosystem.DetectCandidates(root)` / `Detect(root)` | `internal/ecosystem` | 目录自动识别全部生态候选 / 首候选包装 | 项目目录 | `[]Detection{ID, Evidence}` / `id, evidence, ok` |
 | `automation.New(st, opts)` / `Start(ctx)` / `Status()` | `internal/automation` | 启动/停止进程内常驻服务，读取运行状态（上次检查、正在扫描或更新、最近自动重扫、最近错误） | `Options{Interval, UpdateInterval, Scan, Update, Notify, Now, Logf}` / `context.Context` | `*Service` / `Status` |
 | `config.Load(root)` | `internal/config` | 读默认值、`data/config.json` 与环境变量覆盖 | 数据根目录 | `Config`（`PollInterval()` / `UpdateInterval()`）、`error` |
 | `paths.OpenLog()` | `internal/paths` | 打开 `data/logs/app.log`，超 1 MiB 先轮转为 `app.log.1` | 无 | `io.WriteCloser`、`error` |
@@ -224,7 +224,7 @@ type ScanResult struct {
 
 ### 4.3 返回约定
 
-- 错误通过 Go `error` 返回，由界面转成可读提示（如重复路径、未知生态、目录不存在）。
+- 错误通过 Go `error` 返回，由界面转成可读提示（如「该路径与生态已存在」、未知生态、目录不存在、未找到受支持的依赖声明文件）。
 - 扫描失败（路径不存在、lockfile 解析失败）不中断界面，只把项目的最近尝试状态更新为 `failed` 并写入 `last_error`，保留上次成功结果并返回 `Error` 文案。
 - 该生态本地 OSV 数据文件缺失或不可读时扫描仍成功，`VulnCount=0`，`Warning` 提示该生态漏洞库未准备，可到「漏洞库」页一键更新或运行 `index update`。
 - 时间统一 ISO 8601 UTC 字符串；普通漏洞严重级别缺失写 `unknown`，`MAL-*` 恶意包记录统一归为 `malicious`。
@@ -236,7 +236,7 @@ type ScanResult struct {
 1. 只保留每个项目的当前有效结果，不存组件清单 JSON、不保留快照历史；表数量控制在 2 张（`projects` 当前状态 + `vulnerability_hits` 当前命中）。
 2. 成功扫描单事务替换项目当前命中；失败扫描只更新最近尝试状态、错误与指纹，保留上次成功结果，因此一次解析失败不会清空报告。
 3. 桌面应用为纯 Go + MyGO 单进程，不监听端口，无 HTTP 接口与前端构建链；扫描在后台 goroutine 执行并更新项目当前状态；常驻自动化服务顺序执行对账、重扫与更新，不做持久化任务队列。
-4. 同一路径重复添加返回 409，不重复建项目。
+4. 项目唯一键为 `(path, ecosystem)`：同一路径可按不同生态分别添加（混合栈），重复同路径同生态拒绝。
 5. 每个生态只维护一个 OSV SQLite 文件（`records + vulns + meta`），匹配直接读 `vulns`，缺文件时返回空并提示先更新漏洞库。
 6. 生态通过 `internal/ecosystem` 注册表可扩展；`projects.ecosystem` 存注册表 id，旧 npm/pypi 值与文件名不变。
 7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`modified_id.csv` 以 `ETag` / `Last-Modified` 做条件请求，未变时 304 跳过正文；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。

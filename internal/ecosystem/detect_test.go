@@ -3,8 +3,86 @@ package ecosystem
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
+
+func TestDetectCandidatesMultiAndOrder(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"pom.xml", "requirements.txt", "package.json", "package-lock.json"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []Detection{
+		{ID: "npm", Evidence: "package-lock.json"},
+		{ID: "pypi", Evidence: "requirements.txt"},
+		{ID: "maven", Evidence: "pom.xml"},
+	}
+	if got := DetectCandidates(root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("DetectCandidates = %+v, want %+v", got, want)
+	}
+	if id, evidence, ok := Detect(root); !ok || id != want[0].ID || evidence != want[0].Evidence {
+		t.Fatalf("Detect = (%q, %q, %v), want first candidate", id, evidence, ok)
+	}
+}
+
+func TestDetectCandidatesSingleAndEmpty(t *testing.T) {
+	root := t.TempDir()
+	write := func(name string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package.json") // unsupported manifest only
+	if got := DetectCandidates(root); len(got) != 0 {
+		t.Fatalf("unsupported-only candidates = %+v", got)
+	}
+	write("Cargo.lock")
+	if got := DetectCandidates(root); !reflect.DeepEqual(got, []Detection{{ID: "crates.io", Evidence: "Cargo.lock"}}) {
+		t.Fatalf("single candidate = %+v", got)
+	}
+	if got := DetectCandidates(filepath.Join(root, "missing")); len(got) != 0 {
+		t.Fatalf("missing dir candidates = %+v", got)
+	}
+	if got := DetectCandidates(filepath.Join(root, "Cargo.lock")); len(got) != 0 {
+		t.Fatalf("file root candidates = %+v", got)
+	}
+}
+
+func TestDetectCandidatesGlobOrderAndDirectoryBoundary(t *testing.T) {
+	root := t.TempDir()
+	// A directory matching the glob is skipped; the sorted first regular file
+	// matching *.opam.locked is chosen, and nested non-matches stay ignored.
+	for _, dir := range []string{"a.opam.locked", ".github/workflows/nested"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"z.opam.locked", "b.opam.locked", ".github/workflows/nested/deep.yml", "ci.yml"} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(name)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Workflows globs are non-recursive: nested deep.yml and root ci.yml do not match.
+	want := []Detection{{ID: "opam", Evidence: "b.opam.locked"}}
+	got := DetectCandidates(root)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("DetectCandidates = %+v, want %+v", got, want)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".github", "workflows", "ci.yml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = DetectCandidates(root)
+	if !reflect.DeepEqual(got, []Detection{{ID: "opam", Evidence: "b.opam.locked"}, {ID: "github-actions", Evidence: ".github/workflows/ci.yml"}}) {
+		t.Fatalf("workflow glob candidates = %+v", got)
+	}
+}
 
 func TestDetectEcosystems(t *testing.T) {
 	cases := []struct {

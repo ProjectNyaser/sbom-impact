@@ -3,13 +3,32 @@ package nativeui
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"sbom-impact/internal/ecosystem"
 )
+
+func writeMultiCandidateProject(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"package-lock.json": `{"lockfileVersion":3}`,
+		"requirements.txt":  "flask==3.0.3\n",
+		"package.json":      `{"name":"unsupported-alone"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
 
 func TestNativePickFolderDetectsEcosystem(t *testing.T) {
 	cases := []struct {
@@ -47,7 +66,23 @@ func TestNativePickFolderDetectsEcosystem(t *testing.T) {
 			if app.formError.Get() != "" {
 				t.Fatalf("unexpected form error: %q", app.formError.Get())
 			}
+			// Single candidate is read-only text rather than a select trigger.
+			if err := tt.Click(tc.id); err == nil {
+				t.Fatalf("single candidate %q should not render a select trigger", tc.id)
+			}
 		})
+	}
+}
+
+func TestNativeSingleCandidateReadOnlyDisplay(t *testing.T) {
+	app := setupNative(t)
+	dir := writeNativeNpmProject(t)
+	tt := ui.NewTester(app.View, 1280, 820)
+	openAddForm(t, tt)
+	app.formPath.Set(dir)
+	tt.Frame()
+	if !tt.HasText("npm（npm）") {
+		t.Fatalf("read-only ecosystem name/id missing: %q", tt.Texts())
 	}
 }
 
@@ -135,9 +170,9 @@ func TestNativePickFolderDisablesButtonWhileOpen(t *testing.T) {
 	}
 }
 
-func TestNativeTypingDetectsAndManualOverrideSticks(t *testing.T) {
+func TestNativeMultiCandidateChoiceSticksAndPathChangeResets(t *testing.T) {
 	app := setupNative(t)
-	npmDir := writeNativeNpmProject(t)
+	multiDir := writeMultiCandidateProject(t)
 	mavenDir := filepath.Join(t.TempDir(), "demo-maven")
 	if err := os.MkdirAll(mavenDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -148,19 +183,28 @@ func TestNativeTypingDetectsAndManualOverrideSticks(t *testing.T) {
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
 	openAddForm(t, tt)
+	if app.formEcosystem.Get() != "" || len(app.formCandidates.Peek()) != 0 {
+		t.Fatalf("initial form not empty: eco=%q candidates=%v", app.formEcosystem.Peek(), app.formCandidates.Peek())
+	}
 	if err := tt.Focus("本地路径"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Type(npmDir)
+	tt.Type(multiDir)
 	tt.Frame()
-	if app.formEcosystem.Get() != "npm" || !tt.HasText("已识别：npm（package-lock.json）") {
-		t.Fatalf("typing detection failed: ecosystem=%q texts=%q", app.formEcosystem.Get(), tt.Texts())
+	if app.formEcosystem.Get() != "npm" || !strings.HasPrefix(app.formDetectHint.Get(), "检测到多个生态，请选择") {
+		t.Fatalf("multi detection failed: eco=%q hint=%q", app.formEcosystem.Get(), app.formDetectHint.Get())
+	}
+	if !tt.HasText("检测到多个生态，请选择：npm（package-lock.json）、pypi（requirements.txt）。同一路径可按不同生态分别添加") {
+		t.Fatalf("multi hint missing candidates: %q", tt.Texts())
 	}
 
-	// Manually override the ecosystem; the path has not changed, so detection
-	// must not overwrite this choice when the page is revisited.
+	// Only candidate options are selectable: npm and pypi (pip), not maven.
 	if err := tt.Click("npm"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("maven"); err == nil {
+		t.Fatal("non-candidate maven appeared in dropdown")
 	}
 	tt.Frame()
 	if err := tt.Click("pip"); err != nil {
@@ -179,18 +223,65 @@ func TestNativeTypingDetectsAndManualOverrideSticks(t *testing.T) {
 	}
 	tt.Frame()
 	if app.formEcosystem.Get() != "pypi" {
-		t.Fatalf("manual override overwritten on page revisit: %q", app.formEcosystem.Get())
+		t.Fatalf("candidate choice overwritten on page revisit: %q", app.formEcosystem.Get())
 	}
 
-	// Editing the path detects again and replaces the manual choice.
+	// Editing the path detects again and resets to the first candidate.
 	app.formPath.Set(mavenDir)
 	tt.Frame()
 	if app.formEcosystem.Get() != "maven" || !tt.HasText("已识别：maven（pom.xml）") {
 		t.Fatalf("changed path not re-detected: ecosystem=%q texts=%q", app.formEcosystem.Get(), tt.Texts())
 	}
+
+	// Clearing the path clears candidates, selection and hint.
+	app.formPath.Set("")
+	tt.Frame()
+	if app.formEcosystem.Get() != "" || len(app.formCandidates.Peek()) != 0 || app.formDetectHint.Get() != "" {
+		t.Fatalf("clear path did not reset form: eco=%q candidates=%v hint=%q",
+			app.formEcosystem.Get(), app.formCandidates.Peek(), app.formDetectHint.Get())
+	}
 }
 
-func TestNativeDetectUnknownPathShowsHint(t *testing.T) {
+func TestNativeMixedPathAddsTwoEcosystems(t *testing.T) {
+	app := setupNative(t)
+	dir := writeMultiCandidateProject(t)
+	tt := ui.NewTester(app.View, 1280, 820)
+	openAddForm(t, tt)
+	app.formPath.Set(dir)
+	tt.Frame()
+	// First candidate npm is selected by default.
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	projects, err := app.st.ListProjects()
+	if err != nil || len(projects) != 1 || projects[0].Ecosystem != "npm" {
+		t.Fatalf("after first add = %+v, err=%v", projects, err)
+	}
+
+	// Re-enter the same path, switch among candidates to pip and add again.
+	app.formPath.Set(dir)
+	tt.Frame()
+	if err := tt.Click("npm"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("pip"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	projects, err = app.st.ListProjects()
+	if err != nil || len(projects) != 2 || projects[0].Ecosystem != "npm" ||
+		projects[1].Ecosystem != "pypi" || projects[0].Path != projects[1].Path {
+		t.Fatalf("mixed path projects = %+v, err=%v", projects, err)
+	}
+}
+
+func TestNativeDetectUnknownPathCannotAdd(t *testing.T) {
 	app := setupNative(t)
 	unknown := t.TempDir()
 	tt := ui.NewTester(app.View, 1280, 820)
@@ -201,10 +292,39 @@ func TestNativeDetectUnknownPathShowsHint(t *testing.T) {
 	}
 	tt.Type(unknown)
 	tt.Frame()
-	if app.formEcosystem.Get() != "npm" {
-		t.Fatalf("failed detection should keep current ecosystem, got %q", app.formEcosystem.Get())
+	wantHint := "未找到支持的依赖声明文件，无法扫描"
+	if app.formEcosystem.Get() != "" || len(app.formCandidates.Peek()) != 0 {
+		t.Fatalf("failed detection kept candidates/ecosystem: %q %v", app.formEcosystem.Get(), app.formCandidates.Peek())
 	}
-	if app.formDetectHint.Get() != "未能识别生态，请手动选择" || !tt.HasText("未能识别生态，请手动选择") {
+	if app.formDetectHint.Get() != wantHint || !tt.HasText(wantHint) {
 		t.Fatalf("unknown path hint missing: %q", app.formDetectHint.Get())
+	}
+
+	// UI button is disabled and the method guard rejects direct invocation too.
+	_ = tt.Click("添加项目")
+	tt.Frame()
+	projects, err := app.st.ListProjects()
+	if err != nil || len(projects) != 0 {
+		t.Fatalf("disabled button added projects: %+v %v", projects, err)
+	}
+	app.addProject()
+	if app.formError.Get() != wantHint {
+		t.Fatalf("addProject guard error = %q, want %q", app.formError.Get(), wantHint)
+	}
+	app.formPath.Set(unknown + string(filepath.Separator) + "missing")
+	tt.Frame()
+	// Also reject stale candidate state with an unselected ecosystem.
+	app.formCandidates.Set([]ecosystem.Detection{{ID: "npm", Evidence: "package-lock.json"}})
+	app.formEcosystem.Set("")
+	app.addProject()
+	if app.formError.Get() != wantHint {
+		t.Fatalf("empty ecosystem guard error = %q", app.formError.Get())
+	}
+}
+
+func TestCandidateOptionsOnlyCandidates(t *testing.T) {
+	got := candidateOptions([]ecosystem.Detection{{ID: "go", Evidence: "go.mod"}, {ID: "npm", Evidence: "package-lock.json"}})
+	if !reflect.DeepEqual(got, []string{"go", "npm"}) {
+		t.Fatalf("candidateOptions = %v", got)
 	}
 }

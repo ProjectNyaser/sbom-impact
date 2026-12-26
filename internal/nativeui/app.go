@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"sbom-impact/internal/automation"
+	"sbom-impact/internal/ecosystem"
 	"sbom-impact/internal/report"
 	"sbom-impact/internal/service"
 	"sbom-impact/internal/store"
@@ -43,11 +45,12 @@ type App struct {
 	formName       *ui.Signal[string]
 	formPath       *ui.Signal[string]
 	formEcosystem  *ui.Signal[string]
+	formCandidates *ui.Signal[[]ecosystem.Detection]
 	formError      *ui.Signal[string]
 	formDetectHint *ui.Signal[string]
 	pickBusy       *ui.Signal[bool]
 	pickDirFn      func() (string, error)
-	detectFn       func(root string) (id string, evidence string, ok bool)
+	detectFn       func(root string) []ecosystem.Detection
 	lastDetectPath string
 	scanMessages   *ui.Signal[map[int64]string]
 	scanning       *ui.Signal[map[int64]bool]
@@ -115,7 +118,8 @@ func New(st *store.Store) *App {
 		projectsError:      ui.NewSignal(""),
 		formName:           ui.NewSignal(""),
 		formPath:           ui.NewSignal(""),
-		formEcosystem:      ui.NewSignal("npm"),
+		formEcosystem:      ui.NewSignal(""),
+		formCandidates:     ui.NewSignalFunc([]ecosystem.Detection{}, func(a, b []ecosystem.Detection) bool { return slices.Equal(a, b) }),
 		formError:          ui.NewSignal(""),
 		formDetectHint:     ui.NewSignal(""),
 		pickBusy:           ui.NewSignal(false),
@@ -243,6 +247,10 @@ func (a *App) addProject() {
 		a.formError.Set("请填写本地项目路径")
 		return
 	}
+	if len(a.formCandidates.Peek()) == 0 || a.formEcosystem.Peek() == "" {
+		a.formError.Set("未找到支持的依赖声明文件，无法扫描")
+		return
+	}
 	_, err := service.CreateProject(a.st, service.CreateInput{
 		Name:      a.formName.Peek(),
 		Path:      path,
@@ -255,6 +263,9 @@ func (a *App) addProject() {
 	a.formError.Set("")
 	a.formName.Set("")
 	a.formPath.Set("")
+	a.lastDetectPath = ""
+	a.formCandidates.Set(nil)
+	a.formEcosystem.Set("")
 	a.formDetectHint.Set("")
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
