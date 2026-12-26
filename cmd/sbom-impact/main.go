@@ -22,7 +22,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"sbom-impact/assets"
 	"sbom-impact/internal/automation"
 	"sbom-impact/internal/config"
 	"sbom-impact/internal/nativeui"
@@ -92,7 +91,7 @@ func main() {
 			MinHeight: 600,
 			Content:   ui.View(app.View),
 		})
-		if png, err := assets.AppIconPNG(); err != nil {
+		if png, err := appIconPNG(); err != nil {
 			log.Printf("window icon: %v", err)
 		} else if err := w.SetIcon(png); err != nil {
 			log.Printf("window icon: %v", err)

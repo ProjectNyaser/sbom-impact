@@ -47,7 +47,7 @@ flowchart LR
 | --- | --- | --- |
 | 窗口入口 | `cmd/sbom-impact/main.go` | 打开原生 UI 窗口并设置窗口图标；`index` 子命令提供 update / list |
 | 界面层 | `internal/nativeui/` | MyGO 原生 UI 三页签、添加表单收起/展开、项目多选与批量扫描/删除、筛选防抖、异步扫描状态与回调保护、添加项目的文件夹选择（`pickDirFn` 可注入）与路径变化自动识别生态（`detectFn` 可注入）、漏洞库状态与后台同步、常驻状态行、空库首次下载引导、暖纸/青夜两套主题与单图标三态轮换 |
-| 窗口与托盘 | `cmd/sbom-impact/`（`main.go`、`tray.go`）、`assets/icon.go`、`assets/icon/` | 启动时开日志、读配置、拉起自动化与托盘；关窗隐藏到托盘，托盘菜单打开主窗口/退出；托盘不可用时关窗即退出；窗口/托盘/exe 统一自定义图标（深墨圆角方块上的暖纸立方体包 + 橙色闪电），exe 资源带版本信息 1.0.0（构建期在 `obj/build-stage` 生成 `rsrc_windows_amd64.syso`，不落源码树） |
+| 窗口与托盘 | `cmd/sbom-impact/`（`main.go`、`tray.go`、`icon.go`）、`cmd/sbom-impact/assets/icon/` | 启动时开日志、读配置、拉起自动化与托盘；关窗隐藏到托盘，托盘菜单打开主窗口/退出；托盘不可用时关窗即退出；窗口/托盘/exe 统一自定义图标（深墨圆角方块上的暖纸立方体包 + 橙色闪电），exe 资源带版本信息 1.0.0（构建期在 `obj/build-stage` 生成 `rsrc_windows_amd64.syso`，不落源码树） |
 | 服务层 | `internal/service/` | 项目添加与扫描 |
 | 逻辑层 | `internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
 | 数据层 | `internal/store/` | SQLite 表读写（modernc.org/sqlite，旧 ecosystem CHECK、旧 snapshots 历史与旧 hits.snapshot_id 自动迁移为当前状态） |

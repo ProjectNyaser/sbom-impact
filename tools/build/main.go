@@ -50,9 +50,19 @@ func run() error {
 			return err
 		}
 	}
+	for _, name := range []string{"icon-256.png", "tray-32.png"} {
+		src := filepath.Join(packageDir, "assets", "icon", name)
+		dst := filepath.Join(stage, "assets", "icon", name)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := copyFile(src, dst); err != nil {
+			return err
+		}
+	}
 
 	if err := runCommand(root, "windres",
-		"-i", filepath.Join("assets", "icon", "app.rc"),
+		"-i", filepath.Join("cmd", "sbom-impact", "assets", "icon", "app.rc"),
 		"-O", "coff",
 		"-o", filepath.Join(stage, "rsrc_windows_amd64.syso"),
 	); err != nil {

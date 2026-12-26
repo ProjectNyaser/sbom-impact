@@ -66,11 +66,10 @@ sbom-impact/
 ├── cmd/sbom-impact/     # 主程序入口（package main）
 │   ├── main.go          # 原生 UI 入口；常驻服务；日志/配置/托盘接线；index 子命令
 │   ├── tray.go          # 系统托盘控制器（打开主窗口 / 退出）
+│   ├── icon.go          # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
+│   ├── assets/icon/     # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
 │   ├── generate_windows.go # //go:generate：Windows 调用 tools/build 构建 bin/sbom-impact.exe（-H=windowsgui）
 │   └── generate_other.go   # //go:generate：其他平台输出 bin/sbom-impact
-├── assets/
-│   ├── icon.go          # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
-│   └── icon/            # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   ├── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -97,7 +96,7 @@ sbom-impact/
 
 ## 构建与运行
 
-从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中。`go generate ./...` 调用 `tools/build`：把 `cmd/sbom-impact` 主包暂存到 `obj/build-stage`，在那里用 `windres` 把 `assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`，再编译输出 `bin/sbom-impact.exe`，结束后清理暂存目录；源码树不落构建产物。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
+从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中。`go generate ./...` 调用 `tools/build`：把 `cmd/sbom-impact` 主包暂存到 `obj/build-stage`，在那里用 `windres` 把 `cmd/sbom-impact/assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`，再编译输出 `bin/sbom-impact.exe`，结束后清理暂存目录；源码树不落构建产物。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `cmd/sbom-impact/assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
 
 数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物在 `bin/`，所以数据落在 `bin/data/`；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
 
@@ -150,7 +149,7 @@ go test ./...
 - 手动「扫描」按钮始终重新扫描并替换当前结果；扫描失败只更新最近尝试状态与错误，保留上一次成功结果。漏洞库页的手动更新与自动更新共用同一把互斥锁，不会同时写同一个文件。
 - 页头状态行显示「自动监视中：每 60 秒 检查项目锁文件与漏洞库，每 6 小时 自动更新已就绪的漏洞库 · 上次检查 HH:MM:SS」，正在重扫/更新或最近错误也在这里。
 - **托盘常驻**：窗口可关闭时进程不退出，而是隐藏到系统托盘继续运行常驻服务；左键点击托盘或右键菜单「打开主窗口」恢复窗口，菜单「退出」才真正结束进程。托盘创建失败时记日志并退回「关窗即退出」。不做开机自启与系统服务。
-- **自定义图标与版本信息**：窗口/任务栏、托盘与 exe 统一使用同一套图标：深墨圆角方块上的暖纸等距立方体包，被一道橙色闪电劈中（`assets/icon/`，256 PNG 内嵌给窗口、32 PNG 内嵌给托盘、多尺寸 ICO 编入 exe）；exe 文件属性带 `FileVersion` / `ProductVersion` 1.0.0 与产品名称。
+- **自定义图标与版本信息**：窗口/任务栏、托盘与 exe 统一使用同一套图标：深墨圆角方块上的暖纸等距立方体包，被一道橙色闪电劈中（`cmd/sbom-impact/assets/icon/`，256 PNG 内嵌给窗口、32 PNG 内嵌给托盘、多尺寸 ICO 编入 exe）；exe 文件属性带 `FileVersion` / `ProductVersion` 1.0.0 与产品名称。
 
 ### 项目批量操作
 

@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-
-	"sbom-impact/assets"
 )
 
 func TestTrayMenu(t *testing.T) {
@@ -46,7 +44,7 @@ func TestTrayMenuNilCallbacks(t *testing.T) {
 }
 
 func TestTrayIconPNG(t *testing.T) {
-	data, err := assets.TrayIconPNG()
+	data, err := trayIconPNG()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,8 +52,8 @@ func TestTrayIconPNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tray icon is not a PNG: %v", err)
 	}
-	if cfg.Width != assets.TrayIconSize || cfg.Height != assets.TrayIconSize {
-		t.Fatalf("tray icon is %dx%d, want %dx%d", cfg.Width, cfg.Height, assets.TrayIconSize, assets.TrayIconSize)
+	if cfg.Width != trayIconSize || cfg.Height != trayIconSize {
+		t.Fatalf("tray icon is %dx%d, want %dx%d", cfg.Width, cfg.Height, trayIconSize, trayIconSize)
 	}
 }
 

@@ -1,4 +1,4 @@
-package assets
+package main
 
 import (
 	"bytes"
@@ -8,24 +8,24 @@ import (
 )
 
 const (
-	AppIconSize  = 256
-	TrayIconSize = 32
+	appIconSize  = 256
+	trayIconSize = 32
 )
 
-//go:embed icon/icon-256.png
+//go:embed assets/icon/icon-256.png
 var appIconData []byte
 
-//go:embed icon/tray-32.png
+//go:embed assets/icon/tray-32.png
 var trayIconData []byte
 
-// AppIconPNG returns the window/taskbar icon (PNG) embedded at build time.
-func AppIconPNG() ([]byte, error) {
-	return checkedIconPNG(appIconData, AppIconSize, "app icon")
+// appIconPNG returns the window/taskbar icon (PNG) embedded at build time.
+func appIconPNG() ([]byte, error) {
+	return checkedIconPNG(appIconData, appIconSize, "app icon")
 }
 
-// TrayIconPNG returns the notification-area icon (PNG) embedded at build time.
-func TrayIconPNG() ([]byte, error) {
-	return checkedIconPNG(trayIconData, TrayIconSize, "tray icon")
+// trayIconPNG returns the notification-area icon (PNG) embedded at build time.
+func trayIconPNG() ([]byte, error) {
+	return checkedIconPNG(trayIconData, trayIconSize, "tray icon")
 }
 
 // checkedIconPNG validates the embedded PNG and its declared edge length so a
