@@ -1,6 +1,5 @@
-// Package nativeui is the MyGO native UI of sbom-impact: the four pages
-// (projects, impact report, snapshot history, vulnerability library) drawn by
-// package ui.
+// Package nativeui is the MyGO native UI of sbom-impact: the three pages
+// (projects, impact report, vulnerability library) drawn by package ui.
 package nativeui
 
 import (
@@ -69,11 +68,6 @@ type App struct {
 	filterComponent *ui.Signal[string]
 	expanded        *ui.Signal[string]
 
-	snapProject *ui.Signal[string]
-	snapView    *ui.Signal[bool]
-	snapshots   *ui.Signal[[]store.SnapshotSummary]
-	snapError   *ui.Signal[string]
-	snapMissing *ui.Signal[bool]
 	addFormOpen *ui.Signal[bool]
 
 	indexGen        uint64
@@ -139,11 +133,6 @@ func New(st *store.Store) *App {
 		filterOSV:          ui.NewSignal(""),
 		filterComponent:    ui.NewSignal(""),
 		expanded:           ui.NewSignal(""),
-		snapProject:        ui.NewSignal(""),
-		snapView:           ui.NewSignal(false),
-		snapshots:          ui.NewSignalFunc([]store.SnapshotSummary{}, nil),
-		snapError:          ui.NewSignal(""),
-		snapMissing:        ui.NewSignal(false),
 		addFormOpen:        ui.NewSignal(false),
 		indexRows:          ui.NewSignalFunc([]IndexRow{}, nil),
 		indexReadyCount:    ui.NewSignal(0),
@@ -154,7 +143,6 @@ func New(st *store.Store) *App {
 	}
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
-	a.reloadSnapshots()
 	a.initIndexHooks()
 	a.reloadIndex()
 	a.initPickerHooks()
@@ -234,58 +222,6 @@ func (a *App) reloadReport(filters report.Filters) {
 	}
 	a.reportError.Set("")
 	a.reportData.Set(impact)
-}
-
-func (a *App) reloadSnapshots() {
-	a.snapMissing.Set(false)
-	idStr := a.snapProject.Peek()
-	if idStr == "" {
-		items, err := a.st.ListAllSnapshots()
-		if err != nil {
-			message := err.Error()
-			if message == "" {
-				message = "加载快照失败"
-			}
-			a.snapError.Set(message)
-			return
-		}
-		a.snapError.Set("")
-		a.snapshots.Set(items)
-		return
-	}
-	id, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil {
-		a.snapshots.Set([]store.SnapshotSummary{})
-		a.snapError.Set("")
-		a.snapMissing.Set(true)
-		return
-	}
-	project, err := a.st.GetProject(id)
-	if err != nil {
-		message := err.Error()
-		if message == "" {
-			message = "加载快照失败"
-		}
-		a.snapError.Set(message)
-		return
-	}
-	if project == nil {
-		a.snapshots.Set([]store.SnapshotSummary{})
-		a.snapError.Set("")
-		a.snapMissing.Set(true)
-		return
-	}
-	items, err := a.st.ListSnapshots(id)
-	if err != nil {
-		message := err.Error()
-		if message == "" {
-			message = "加载快照失败"
-		}
-		a.snapError.Set(message)
-		return
-	}
-	a.snapError.Set("")
-	a.snapshots.Set(items)
 }
 
 func (a *App) setScanMessage(id int64, message string) {
@@ -383,9 +319,6 @@ func (a *App) startScan(id int64, c *ui.Context) {
 			a.setScanMessage(id, scanMessage(result))
 			a.reloadProjects()
 			a.reloadReport(a.currentFilters())
-			if a.snapProject.Peek() == projectIDString(id) {
-				a.reloadSnapshots()
-			}
 		})
 	}()
 }
@@ -417,20 +350,9 @@ func (a *App) deleteProject(id int64) {
 	if a.filterProject.Peek() == projectIDString(id) {
 		a.filterProject.Set("")
 	}
-	if a.snapProject.Peek() == projectIDString(id) {
-		a.snapProject.Set("")
-	}
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
-	a.reloadSnapshots()
 	ui.Current().Toast("已删除项目")
-}
-
-func (a *App) showSnapshots(id int64) {
-	a.snapProject.Set(projectIDString(id))
-	a.reloadSnapshots()
-	a.tab.Set(0)
-	a.snapView.Set(true)
 }
 
 func (a *App) toggleExpanded(osvID string) {
@@ -470,42 +392,4 @@ func (a *App) projectNameByID(idStr string) string {
 		}
 	}
 	return "项目 #" + idStr
-}
-
-func (a *App) findProject(idStr string) *store.ProjectSummary {
-	if idStr == "" {
-		return nil
-	}
-	for _, project := range a.projects.Get() {
-		if projectIDString(project.ID) == idStr {
-			cp := project
-			return &cp
-		}
-	}
-	return nil
-}
-
-func (a *App) snapProjectName() string {
-	idStr := a.snapProject.Get()
-	if idStr == "" {
-		return "全部项目"
-	}
-	if project := a.findProject(idStr); project != nil {
-		return project.Name
-	}
-	return "项目 #" + idStr
-}
-
-func (a *App) snapProjectEcosystem() string {
-	if project := a.findProject(a.snapProject.Get()); project != nil {
-		return project.Ecosystem
-	}
-	return ""
-}
-
-func (a *App) snapProjectPath() string {
-	if project := a.findProject(a.snapProject.Get()); project != nil {
-		return project.Path
-	}
-	return ""
 }

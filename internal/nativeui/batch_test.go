@@ -68,9 +68,10 @@ func TestNativeBatchScanContinuesAcrossTabSwitch(t *testing.T) {
 		if app.batchScanning.Peek() || app.batchProgress.Peek() != "" {
 			return false
 		}
-		snapsA, _ := app.st.ListSnapshots(alpha.ID)
-		snapsB, _ := app.st.ListSnapshots(beta.ID)
-		return len(snapsA) == 1 && len(snapsB) == 1
+		pA, errA := app.st.GetProject(alpha.ID)
+		pB, errB := app.st.GetProject(beta.ID)
+		return errA == nil && errB == nil && pA != nil && pB != nil &&
+			pA.LastStatus == "success" && pB.LastStatus == "success"
 	})
 }
 
@@ -130,9 +131,11 @@ func TestNativeBatchScanAndDelete(t *testing.T) {
 		if app.batchScanning.Peek() {
 			return false
 		}
-		snapsA, _ := app.st.ListSnapshots(alpha.ID)
-		snapsB, _ := app.st.ListSnapshots(beta.ID)
-		return len(snapsA) == 1 && len(snapsB) == 1 && tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+		pA, errA := app.st.GetProject(alpha.ID)
+		pB, errB := app.st.GetProject(beta.ID)
+		return errA == nil && errB == nil && pA != nil && pB != nil &&
+			pA.LastStatus == "success" && pB.LastStatus == "success" &&
+			tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
 	})
 	if app.batchProgress.Peek() != "" {
 		t.Fatalf("batch progress not cleared: %q", app.batchProgress.Peek())
@@ -142,14 +145,14 @@ func TestNativeBatchScanAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("删除所选项目的全部快照与漏洞命中，无法恢复。") || !tt.HasText("确认删除（2）") {
+	if !tt.HasText("删除所选项目及其当前扫描结果与漏洞命中，无法恢复。") || !tt.HasText("确认删除（2）") {
 		t.Fatalf("batch delete confirmation missing: %q", tt.Texts())
 	}
 	if err := tt.Click("取消批量删除"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("删除所选项目的全部快照与漏洞命中，无法恢复。") || !tt.HasText("已选 2 / 2 个项目") {
+	if tt.HasText("删除所选项目及其当前扫描结果与漏洞命中，无法恢复。") || !tt.HasText("已选 2 / 2 个项目") {
 		t.Fatalf("cancel batch delete: %q", tt.Texts())
 	}
 	if err := tt.Click("批量删除"); err != nil {

@@ -95,19 +95,15 @@ func (a *App) View() {
 			ui.Watch(func() int { return a.mount.Get() }, func(_, _ int) {
 				a.startAutomationPoll(c)
 			})
-			ui.Show(func() bool { return a.snapView.Get() }, func() {
-				a.snapshotsPane()
-			}, func() {
-				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-					ui.Row().Style(tabsStyle).Children(func() {
-						ui.Tabs(a.tab, "项目", "影响面报告", "漏洞库")
-					})
-					ui.TabPanels(a.tab,
-						func() { a.projectsPane(c) },
-						func() { a.reportPane(c) },
-						func() { a.indexPane(c) },
-					)
+			ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(tabsStyle).Children(func() {
+					ui.Tabs(a.tab, "项目", "影响面报告", "漏洞库")
 				})
+				ui.TabPanels(a.tab,
+					func() { a.projectsPane(c) },
+					func() { a.reportPane(c) },
+					func() { a.indexPane(c) },
+				)
 			})
 		})
 	})
@@ -228,7 +224,6 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 				}
 				return "扫描"
 			}).Label("扫描 " + p.Name).Disabled(func() bool { return a.scanning.Get()[p.ID] || a.batchScanning.Get() }).OnClick(func() { a.startScan(p.ID, c) })
-			ui.Button("查看快照").Label("查看快照 " + p.Name).OnClick(func() { a.showSnapshots(p.ID) })
 			ui.Show(func() bool { return a.confirmDelete.Get() == p.ID }, func() {
 				ui.Button("确认删除").
 					Label("确认删除 "+p.Name).
@@ -241,9 +236,12 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 			})
 		})
 		ui.Row().Style(s.Gap(16), s.Wrap(true), s.Align(s.Center)).Children(func() {
-			inlineStat("最近扫描", lastScanText(p.LastScanAt), nil)
+			inlineStat("最近扫描", lastScanText(p.LastAttemptAt), nil)
 			statusColorValue := statusColor(p.LastStatus)
 			inlineStat("状态", statusLabel(p.LastStatus), &statusColorValue)
+			ui.Show(func() bool { return p.LastStatus == "failed" }, func() {
+				inlineStat("最近成功", lastSuccessText(p.LastSuccessAt), nil)
+			})
 			inlineStat("组件数", strconv.Itoa(p.ComponentCount), nil)
 			if p.VulnCount > 0 {
 				danger := s.Palette.Danger
@@ -255,8 +253,11 @@ func (a *App) projectCard(p store.ProjectSummary, c *ui.Context) {
 				ui.Text(func() string { return a.scanMessages.Get()[p.ID] }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 		})
+		ui.Show(func() bool { return p.LastStatus == "failed" && p.LastError != nil && *p.LastError != "" }, func() {
+			ui.Text("失败原因："+*p.LastError).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+		})
 		ui.Show(func() bool { return a.confirmDelete.Get() == p.ID }, func() {
-			ui.Text("删除后该项目的全部快照与漏洞命中会一并移除，无法恢复。").Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			ui.Text("删除后该项目及其当前扫描结果与漏洞命中会一并移除，无法恢复。").Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 		})
 	})
 }
@@ -315,11 +316,11 @@ func (a *App) reportPane(c *ui.Context) {
 			cancelPending()
 		})
 
-		paneHeading("影响面报告", "汇总各项目最近一次成功快照中的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。")
+		paneHeading("影响面报告", "汇总各项目最近一次成功扫描的漏洞命中，按严重级别排序；汇总数字随筛选条件变化。")
 
 		ui.Column().Style(summaryStrip).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(24), s.Wrap(true), s.Align(s.Start)).Children(func() {
-				summaryMetric("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最近一次成功快照中有漏洞命中的项目")
+				summaryMetric("受影响项目", func() string { return strconv.Itoa(a.reportData.Get().Summary.Projects) }, "最近一次成功扫描中有漏洞命中的项目")
 				summaryMetric("受影响组件", func() string { return strconv.Itoa(a.reportData.Get().Summary.Components) }, "有漏洞命中的去重组件（项目 + 名称 + 版本）")
 				summaryMetric("漏洞数", func() string { return strconv.Itoa(a.reportData.Get().Summary.Vulnerabilities) }, "按 OSV ID 去重")
 				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(220)).Children(func() {
@@ -419,9 +420,9 @@ func (a *App) vulnCard(item report.Item) {
 		ui.Show(expanded, func() {
 			detail := item
 			ui.Column().Style(detailStyle).Children(func() {
-				heading := "漏洞详情（全部项目最近一次成功快照）"
+				heading := "漏洞详情（全部项目最近一次成功扫描）"
 				if osv.IsMaliciousID(detail.OsvID) {
-					heading = "恶意包详情（全部项目最近一次成功快照）"
+					heading = "恶意包详情（全部项目最近一次成功扫描）"
 				}
 				ui.Text(heading).Style(s.FontWeight(s.Semibold))
 				detailRow("OSV ID", detail.OsvID)
@@ -472,104 +473,4 @@ func sameFixedVersion(a, b *string) bool {
 		return a == b
 	}
 	return *a == *b
-}
-
-// ---------- snapshot history ----------
-
-func (a *App) snapshotsPane() {
-	ui.Column().Style(paneStyle).Children(func() {
-		ui.Watch(func() string { return a.snapProject.Get() }, func(_, _ string) {
-			a.reloadSnapshots()
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.End), s.Wrap(true)).Children(func() {
-			ui.Button("← 返回项目列表").Label("返回项目列表").OnClick(func() {
-				a.snapView.Set(false)
-				a.tab.Set(0)
-			})
-			ui.Row().Style(s.Grow(1), s.MinWidth(240), s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				ui.Text("快照历史").Style(s.FontSize(16), s.FontWeight(s.Semibold))
-				ui.Text("每次扫描追加一条快照，可回看组件数与漏洞命中数的变化。").Style(mutedStyle)
-			})
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-				ui.Text("项目").Style(fieldStyle)
-				ui.SelectNamed(a.snapProject, a.projectIDOptions, a.projectNameByID).Label("快照项目")
-				ui.Button("刷新").OnClick(a.reloadSnapshots)
-			})
-		})
-
-		ui.Show(func() bool { return a.snapProject.Get() != "" && a.snapMissing.Get() }, func() {
-			ui.Column().Style(cardStyle).Children(func() {
-				ui.Text("项目不存在或已被删除").Style(s.FontWeight(s.Semibold))
-				ui.Text("请返回项目列表重新选择。").Style(mutedStyle)
-			})
-		}, func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string { return a.snapProjectName() }).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-				ui.Show(func() bool { return a.snapProjectEcosystem() != "" }, func() {
-					ui.Badge(func() string { return a.snapProjectEcosystem() })
-				})
-				ui.Show(func() bool { return a.snapProjectPath() != "" }, func() {
-					ui.Text(func() string { return shortenMiddle(a.snapProjectPath(), 90) }).
-						Style(pathText, s.Grow(1), s.SingleLine(true)).
-						Tooltip(func() string { return a.snapProjectPath() })
-				})
-			})
-			ui.Show(func() bool { return a.snapError.Get() != "" }, func() {
-				ui.Text(a.snapError).Style(s.TextColor(s.Palette.Danger))
-			})
-			ui.Show(func() bool { return len(a.snapshots.Get()) == 0 && a.snapError.Get() == "" }, func() {
-				ui.Column().Style(cardStyle).Children(func() {
-					ui.Text(func() string {
-						if a.snapProject.Get() == "" {
-							return "还没有任何扫描记录"
-						}
-						return "该项目还没有扫描记录"
-					}).Style(s.FontWeight(s.Semibold))
-					ui.Text("返回项目列表点击「扫描」即可生成第一条快照。").Style(mutedStyle)
-				})
-			}, func() {
-				ui.Show(func() bool { return len(a.snapshots.Get()) > 0 }, func() {
-					ui.Column().Style(listCard).Children(func() {
-						ui.Row().Style(tableHeadRow).Children(func() {
-							ui.Text("扫描时间").Style(s.Width(150), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Show(func() bool { return a.snapProject.Get() == "" }, func() {
-								ui.Text("项目").Style(s.Width(160), s.FontWeight(s.Semibold), s.FontSize(12))
-							})
-							ui.Text("状态").Style(s.Width(80), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("组件数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("漏洞数").Style(s.Width(70), s.FontWeight(s.Semibold), s.FontSize(12))
-							ui.Text("失败原因").Style(s.Grow(1), s.FontWeight(s.Semibold), s.FontSize(12))
-						})
-						ui.List(a.snapshots,
-							func(sn store.SnapshotSummary) int64 { return sn.ID },
-							func(sn store.SnapshotSummary, _ ui.ListRow) { a.snapshotRow(sn) },
-						).
-							Style(s.Grow(1), s.MinHeight(0)).
-							RowStyle(s.Of(s.Padding(0, 0, 4, 0))).
-							EstimatedRowHeight(28).
-							Label("快照列表")
-					})
-				})
-			})
-		})
-	})
-}
-
-func (a *App) snapshotRow(sn store.SnapshotSummary) {
-	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(formatTime(sn.ScannedAt)).Style(s.Width(150), s.FontSize(12))
-		ui.Show(func() bool { return a.snapProject.Get() == "" }, func() {
-			ui.Text(a.projectNameByID(projectIDString(sn.ProjectID))).
-				Style(s.Width(160), s.FontSize(12), s.SingleLine(true))
-		})
-		ui.Text(statusLabel(&sn.Status)).Style(s.Width(80), s.FontSize(12), s.TextColor(statusColor(&sn.Status)))
-		ui.Text(strconv.Itoa(sn.ComponentCount)).Style(s.Width(70), s.FontSize(12))
-		ui.Text(strconv.Itoa(sn.VulnCount)).Style(s.Width(70), s.FontSize(12),
-			s.When(sn.VulnCount > 0, s.TextColor(s.Palette.Danger)))
-		errText := "—"
-		if sn.Error != nil && *sn.Error != "" {
-			errText = *sn.Error
-		}
-		ui.Text(errText).Style(s.Grow(1), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	})
 }

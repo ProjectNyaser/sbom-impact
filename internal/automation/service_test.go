@@ -41,7 +41,7 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 // fakeState records what the service asked for and emulates the real scan
-// side effect (storing a snapshot with the current fingerprints).
+// side effect (storing a successful result with the current fingerprints).
 type fakeState struct {
 	mu        sync.Mutex
 	scans     map[int64]int
@@ -73,11 +73,10 @@ func (f *fakeState) scan(st *store.Store) func(int64) (service.ScanResult, error
 			return service.ScanResult{}, fmt.Errorf("project %d not found", id)
 		}
 		sourceHash, osvStamp := service.Fingerprint(*project)
-		snap, err := st.CreateSnapshotWithFingerprint(id, "success", []byte("[]"), 0, nil, sourceHash, osvStamp)
-		if err != nil {
+		if err := st.SaveScanSuccess(id, 0, sourceHash, osvStamp, nil); err != nil {
 			return service.ScanResult{}, err
 		}
-		return service.ScanResult{SnapshotID: snap.ID, Status: "success"}, nil
+		return service.ScanResult{Status: "success"}, nil
 	}
 }
 
@@ -276,15 +275,15 @@ func TestServiceScansOnlyWhenFingerprintChanges(t *testing.T) {
 	}
 }
 
-func TestServiceRescansProjectWithEmptyFingerprintSnapshotOnce(t *testing.T) {
+func TestServiceRescansProjectWithEmptyFingerprintAttemptOnce(t *testing.T) {
 	t.Setenv("OSV_DATA_DIR", t.TempDir())
 	st := newTestStore(t)
 	clock := newFakeClock()
 	fake := newFakeState()
 
 	project := newNpmProject(t, st, "legacy", lockContent("4.17.20"))
-	// A snapshot written before fingerprints existed (empty fingerprints).
-	if _, err := st.CreateSnapshot(project.ID, "success", []byte("[]"), 0, nil); err != nil {
+	// A result written before fingerprints existed (empty fingerprints).
+	if err := st.SaveScanSuccess(project.ID, 0, "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -305,9 +304,91 @@ func TestServiceRescansProjectWithEmptyFingerprintSnapshotOnce(t *testing.T) {
 	if fake.scanCount(project.ID) != 1 {
 		t.Fatalf("project was rescanned %d times, want exactly 1", fake.scanCount(project.ID))
 	}
-	hash, stamp, ok, err := st.LatestSnapshotFingerprints(project.ID)
+	hash, stamp, ok, err := st.ProjectScanFingerprint(project.ID)
 	if err != nil || !ok || hash == "" || stamp != "" {
 		t.Fatalf("latest fingerprints = %q %q ok=%v err=%v", hash, stamp, ok, err)
+	}
+}
+
+func TestServiceDoesNotRescanAfterFailedScan(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	clock := newFakeClock()
+	fake := newFakeState()
+
+	// A lockfile that cannot be parsed: the real ScanProject stores a failed
+	// attempt with its fingerprints and returns a failed result, not an error.
+	project := newNpmProject(t, st, "broken", `{not json`)
+
+	var mu sync.Mutex
+	scans := 0
+	scan := func(id int64) (service.ScanResult, error) {
+		mu.Lock()
+		scans++
+		mu.Unlock()
+		return service.ScanProject(st, id)
+	}
+	scanCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return scans
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval: testInterval,
+		Scan:     scan,
+		Update:   fake.update,
+		Notify:   fake.notify,
+		Now:      clock.Now,
+		Logf:     fake.logf,
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "first failed scan", func() bool {
+		if scanCount() != 1 {
+			return false
+		}
+		p, err := st.GetProject(project.ID)
+		return err == nil && p != nil && p.LastStatus == store.StatusFailed
+	})
+	// The failed attempt stored its fingerprints, so later ticks see an
+	// unchanged project and do not rescan it.
+	settle(testInterval)
+	if got := scanCount(); got != 1 {
+		t.Fatalf("failing project was rescanned %d times, want exactly 1", got)
+	}
+	hash, stamp, ok, err := st.ProjectScanFingerprint(project.ID)
+	if err != nil || !ok || hash == "" || stamp != "" {
+		t.Fatalf("failed attempt fingerprints = %q %q ok=%v err=%v", hash, stamp, ok, err)
+	}
+	state, err := st.GetProject(project.ID)
+	if err != nil || state == nil {
+		t.Fatalf("project: %+v %v", state, err)
+	}
+	if state.LastError == nil || state.LastSuccessAt != "" || state.ComponentCount != 0 {
+		t.Fatalf("first failed attempt state: %+v", state)
+	}
+	hits, err := st.HitsForProjects(nil)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("failed scan produced hits: %+v %v", hits, err)
+	}
+
+	// Fixing the lockfile changes the fingerprint and triggers a rescan.
+	if err := os.WriteFile(filepath.Join(project.Path, "package-lock.json"), []byte(lockContent("4.17.20")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "rescan after lockfile fix", func() bool {
+		if scanCount() != 2 {
+			return false
+		}
+		p, err := st.GetProject(project.ID)
+		return err == nil && p != nil && p.LastStatus == store.StatusSuccess
+	})
+	settle(testInterval)
+	if got := scanCount(); got != 2 {
+		t.Fatalf("scans after lockfile fix = %d, want 2", got)
 	}
 }
 
@@ -456,8 +537,8 @@ func TestServiceScanErrorContinuesWithNextProject(t *testing.T) {
 	if !strings.Contains(fake.logText(), "scan project") || !strings.Contains(fake.logText(), "scan boom") {
 		t.Fatalf("scan error was not logged: %s", fake.logText())
 	}
-	// The failing project has no snapshot, so it is retried on later ticks;
-	// the healthy project is not rescanned.
+	// The failing project has no stored fingerprint, so it is retried on later
+	// ticks; the healthy project is not rescanned.
 	settle(testInterval)
 	if fake.scanCount(b.ID) != 1 {
 		t.Fatalf("healthy project was rescanned: %d", fake.scanCount(b.ID))
@@ -573,7 +654,7 @@ func TestServiceNotifyOnlyOnObservedChange(t *testing.T) {
 		t.Fatalf("changed error notifies = %d, want 2", notifyCount)
 	}
 
-	// A later cycle with no errors writes a snapshot and clears LastError.
+	// A later cycle with no errors writes a result and clears LastError.
 	scanErrText = ""
 	svc.tick(ctx)
 	if svc.Status().LastError != "" {

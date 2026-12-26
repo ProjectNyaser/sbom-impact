@@ -1,5 +1,6 @@
-// Package store is the SQLite data layer: projects, snapshots and vulnerability
-// hits. The schema mirrors docs/design.md.
+// Package store is the SQLite data layer: each project row carries its
+// current scan state (latest attempt and latest successful result) and
+// vulnerability_hits holds the hits of that result.
 package store
 
 import (
@@ -14,30 +15,26 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schema = `
+const projectsTable = `
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     path TEXT NOT NULL UNIQUE,
     ecosystem TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS snapshots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    scanned_at TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('success', 'failed')),
+    created_at TEXT NOT NULL,
+    last_attempt_at TEXT NOT NULL DEFAULT '',
+    last_status TEXT NOT NULL DEFAULT '',
+    last_error TEXT,
+    last_success_at TEXT NOT NULL DEFAULT '',
     component_count INTEGER NOT NULL DEFAULT 0,
-    components_json TEXT NOT NULL DEFAULT '[]',
-    error TEXT,
     source_hash TEXT NOT NULL DEFAULT '',
     osv_stamp TEXT NOT NULL DEFAULT ''
-);
+)`
 
+const hitsTable = `
 CREATE TABLE IF NOT EXISTS vulnerability_hits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     component_name TEXT NOT NULL,
     component_version TEXT NOT NULL,
     ecosystem TEXT NOT NULL,
@@ -46,22 +43,39 @@ CREATE TABLE IF NOT EXISTS vulnerability_hits (
     severity TEXT,
     fixed_version TEXT,
     osv_url TEXT
-);
+)`
 
-CREATE INDEX IF NOT EXISTS idx_snapshots_project ON snapshots(project_id);
-CREATE INDEX IF NOT EXISTS idx_hits_snapshot ON vulnerability_hits(snapshot_id);
+const hitsIndexes = `
+CREATE INDEX IF NOT EXISTS idx_hits_project ON vulnerability_hits(project_id);
 CREATE INDEX IF NOT EXISTS idx_hits_osv ON vulnerability_hits(osv_id);
 `
+
+// Values of projects.last_status. The empty string means the project has never
+// been scanned.
+const (
+	StatusSuccess = "success"
+	StatusFailed  = "failed"
+)
 
 // ErrDuplicatePath reports a UNIQUE constraint violation on projects.path.
 var ErrDuplicatePath = errors.New("project path already exists")
 
+// ErrProjectNotFound reports an operation on a project id that does not exist.
+var ErrProjectNotFound = errors.New("project not found")
+
 type Project struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Ecosystem string `json:"ecosystem"`
-	CreatedAt string `json:"created_at"`
+	ID             int64   `json:"id"`
+	Name           string  `json:"name"`
+	Path           string  `json:"path"`
+	Ecosystem      string  `json:"ecosystem"`
+	CreatedAt      string  `json:"created_at"`
+	LastAttemptAt  string  `json:"last_attempt_at"`
+	LastStatus     string  `json:"last_status"`
+	LastError      *string `json:"last_error"`
+	LastSuccessAt  string  `json:"last_success_at"`
+	ComponentCount int     `json:"component_count"`
+	SourceHash     string  `json:"source_hash"`
+	OsvStamp       string  `json:"osv_stamp"`
 }
 
 type ProjectSummary struct {
@@ -70,37 +84,28 @@ type ProjectSummary struct {
 	Path           string  `json:"path"`
 	Ecosystem      string  `json:"ecosystem"`
 	CreatedAt      string  `json:"created_at"`
-	LastScanAt     *string `json:"last_scan_at"`
-	LastStatus     *string `json:"last_status"`
+	LastAttemptAt  string  `json:"last_attempt_at"`
+	LastStatus     string  `json:"last_status"`
+	LastError      *string `json:"last_error"`
+	LastSuccessAt  string  `json:"last_success_at"`
 	ComponentCount int     `json:"component_count"`
-	VulnCount      int     `json:"vuln_count"`
-}
-
-type Snapshot struct {
-	ID             int64
-	ProjectID      int64
-	ScannedAt      string
-	Status         string
-	ComponentCount int
-	ComponentsJSON string
-	Error          *string
-	SourceHash     string
-	OsvStamp       string
-}
-
-type SnapshotSummary struct {
-	ID             int64   `json:"id"`
-	ProjectID      int64   `json:"project_id"`
-	ScannedAt      string  `json:"scanned_at"`
-	Status         string  `json:"status"`
-	ComponentCount int     `json:"component_count"`
-	Error          *string `json:"error"`
 	VulnCount      int     `json:"vuln_count"`
 }
 
 type Hit struct {
 	ID               int64
-	SnapshotID       int64
+	ProjectID        int64
+	ComponentName    string
+	ComponentVersion string
+	Ecosystem        string
+	OsvID            string
+	Summary          *string
+	Severity         *string
+	FixedVersion     *string
+	OsvURL           *string
+}
+
+type HitInput struct {
 	ComponentName    string
 	ComponentVersion string
 	Ecosystem        string
@@ -129,64 +134,220 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("init schema: %w", err)
-	}
-	if err := migrateProjectsEcosystem(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate projects.ecosystem: %w", err)
-	}
-	if err := migrateSnapshotsFingerprint(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate snapshots fingerprint columns: %w", err)
+		return nil, err
 	}
 	return &Store{db: db}, nil
 }
 
-// migrateSnapshotsFingerprint adds the fingerprint columns (source_hash,
-// osv_stamp) to a legacy snapshots table. Existing rows are preserved and get
-// empty fingerprints, so they are treated as unscanned by the automation
-// service.
-func migrateSnapshotsFingerprint(db *sql.DB) error {
-	rows, err := db.Query("PRAGMA table_info(snapshots)")
-	if err != nil {
-		return err
+// migrate brings any database to the current schema. A fresh database only
+// gets the table definitions; a database written by an older version is
+// converted in place and keeps its projects, current result and fingerprints.
+func migrate(db *sql.DB) error {
+	if _, err := db.Exec(projectsTable); err != nil {
+		return fmt.Errorf("init projects table: %w", err)
 	}
-	columns := map[string]bool{}
+	if err := migrateProjectsEcosystem(db); err != nil {
+		return fmt.Errorf("migrate projects.ecosystem: %w", err)
+	}
+	if err := ensureProjectStateColumns(db); err != nil {
+		return fmt.Errorf("migrate projects state columns: %w", err)
+	}
+	if err := migrateSnapshotHistory(db); err != nil {
+		return fmt.Errorf("migrate snapshot history: %w", err)
+	}
+	if _, err := db.Exec(hitsTable); err != nil {
+		return fmt.Errorf("init vulnerability_hits table: %w", err)
+	}
+	if err := ensureHitsProjectColumn(db); err != nil {
+		return fmt.Errorf("migrate vulnerability_hits: %w", err)
+	}
+	if _, err := db.Exec(hitsIndexes); err != nil {
+		return fmt.Errorf("init indexes: %w", err)
+	}
+	return nil
+}
+
+type columnDDL struct{ name, ddl string }
+
+// projectStateColumns are the per-project scan state columns added on top of
+// the original five project columns.
+var projectStateColumns = []columnDDL{
+	{"last_attempt_at", "last_attempt_at TEXT NOT NULL DEFAULT ''"},
+	{"last_status", "last_status TEXT NOT NULL DEFAULT ''"},
+	{"last_error", "last_error TEXT"},
+	{"last_success_at", "last_success_at TEXT NOT NULL DEFAULT ''"},
+	{"component_count", "component_count INTEGER NOT NULL DEFAULT 0"},
+	{"source_hash", "source_hash TEXT NOT NULL DEFAULT ''"},
+	{"osv_stamp", "osv_stamp TEXT NOT NULL DEFAULT ''"},
+}
+
+// tableColumns returns the column names of table; exists is false when the
+// table is not in the database.
+func tableColumns(db *sql.DB, table string) (columns map[string]bool, exists bool, err error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	columns = map[string]bool{}
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, ctype string
 		var dflt any
 		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+			return nil, false, err
 		}
 		columns[name] = true
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		return nil, false, err
+	}
+	return columns, len(columns) > 0, nil
+}
+
+func ensureColumns(db *sql.DB, table string, columns []columnDDL) error {
+	existing, exists, err := tableColumns(db, table)
+	if err != nil {
 		return err
 	}
-	rows.Close()
-	for _, column := range []struct{ name, ddl string }{
-		{"source_hash", "source_hash TEXT NOT NULL DEFAULT ''"},
-		{"osv_stamp", "osv_stamp TEXT NOT NULL DEFAULT ''"},
-	} {
-		if columns[column.name] {
+	if !exists {
+		return fmt.Errorf("table %s does not exist", table)
+	}
+	for _, column := range columns {
+		if existing[column.name] {
 			continue
 		}
-		if _, err := db.Exec("ALTER TABLE snapshots ADD COLUMN " + column.ddl); err != nil {
+		if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column.ddl); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func ensureProjectStateColumns(db *sql.DB) error {
+	return ensureColumns(db, "projects", projectStateColumns)
+}
+
+// ensureHitsProjectColumn rebuilds a vulnerability_hits table that still uses
+// the removed snapshot_id shape when no snapshots table is left to migrate
+// from. Those rows belong to no current result and are dropped.
+func ensureHitsProjectColumn(db *sql.DB) error {
+	columns, exists, err := tableColumns(db, "vulnerability_hits")
+	if err != nil {
+		return err
+	}
+	if !exists || columns["project_id"] {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DROP TABLE vulnerability_hits"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(hitsTable); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateSnapshotHistory folds a legacy snapshot history into the
+// current-state schema. The newest attempt (highest snapshots.id) supplies the
+// attempt state and fingerprints; the newest successful snapshot supplies the
+// current result (last_success_at, component_count and its vulnerability
+// hits). Snapshots rows are dropped afterwards, so a second Open is a no-op.
+func migrateSnapshotHistory(db *sql.DB) error {
+	_, hasSnapshots, err := tableColumns(db, "snapshots")
+	if err != nil {
+		return err
+	}
+	if !hasSnapshots {
+		return nil
+	}
+	// Legacy snapshots tables from before fingerprints existed lack these
+	// columns; adding them keeps the queries below uniform.
+	if err := ensureColumns(db, "snapshots", []columnDDL{
+		{"source_hash", "source_hash TEXT NOT NULL DEFAULT ''"},
+		{"osv_stamp", "osv_stamp TEXT NOT NULL DEFAULT ''"},
+	}); err != nil {
+		return err
+	}
+	hitColumns, hasHits, err := tableColumns(db, "vulnerability_hits")
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`
+UPDATE projects SET
+    last_attempt_at = (SELECT s.scanned_at FROM snapshots s WHERE s.project_id = projects.id ORDER BY s.id DESC LIMIT 1),
+    last_status = (SELECT s.status FROM snapshots s WHERE s.project_id = projects.id ORDER BY s.id DESC LIMIT 1),
+    last_error = (SELECT s.error FROM snapshots s WHERE s.project_id = projects.id ORDER BY s.id DESC LIMIT 1),
+    source_hash = (SELECT s.source_hash FROM snapshots s WHERE s.project_id = projects.id ORDER BY s.id DESC LIMIT 1),
+    osv_stamp = (SELECT s.osv_stamp FROM snapshots s WHERE s.project_id = projects.id ORDER BY s.id DESC LIMIT 1),
+    last_success_at = COALESCE((SELECT s.scanned_at FROM snapshots s WHERE s.project_id = projects.id AND s.status = 'success' ORDER BY s.id DESC LIMIT 1), ''),
+    component_count = COALESCE((SELECT s.component_count FROM snapshots s WHERE s.project_id = projects.id AND s.status = 'success' ORDER BY s.id DESC LIMIT 1), 0)
+WHERE EXISTS (SELECT 1 FROM snapshots s WHERE s.project_id = projects.id)`); err != nil {
+		return err
+	}
+	if hasHits && !hitColumns["project_id"] {
+		// The old hits reference snapshots, so the table is rebuilt with
+		// project_id before snapshots is dropped; with foreign keys on, dropping
+		// snapshots while old hits still referenced it would cascade them away.
+		if _, err := tx.Exec("DROP TABLE IF EXISTS vulnerability_hits_new"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+CREATE TABLE vulnerability_hits_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    component_name TEXT NOT NULL,
+    component_version TEXT NOT NULL,
+    ecosystem TEXT NOT NULL,
+    osv_id TEXT NOT NULL,
+    summary TEXT,
+    severity TEXT,
+    fixed_version TEXT,
+    osv_url TEXT
+)`); err != nil {
+			return err
+		}
+		if hitColumns["snapshot_id"] {
+			if _, err := tx.Exec(`
+INSERT INTO vulnerability_hits_new (project_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url)
+SELECT s.project_id, h.component_name, h.component_version, h.ecosystem, h.osv_id, h.summary, h.severity, h.fixed_version, h.osv_url
+FROM vulnerability_hits h
+JOIN snapshots s ON s.id = h.snapshot_id
+WHERE s.status = 'success'
+  AND s.id = (SELECT MAX(s2.id) FROM snapshots s2 WHERE s2.project_id = s.project_id AND s2.status = 'success')
+ORDER BY h.id`); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("DROP TABLE vulnerability_hits"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("ALTER TABLE vulnerability_hits_new RENAME TO vulnerability_hits"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DROP TABLE snapshots"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // migrateProjectsEcosystem rebuilds a legacy projects table whose CHECK
 // constraint only allowed npm and pypi. Newer databases have no CHECK so the
 // registry can be extended without a schema change; existing rows and ids are
-// preserved, including snapshots that reference projects.
+// preserved, including vulnerability hits that reference projects.
 func migrateProjectsEcosystem(db *sql.DB) error {
 	var tableSQL string
 	if err := db.QueryRow("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'projects'").Scan(&tableSQL); err != nil {
@@ -234,6 +395,26 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // ---------- projects ----------
 
+const projectColumns = `id, name, path, ecosystem, created_at,
+	last_attempt_at, last_status, last_error, last_success_at, component_count, source_hash, osv_stamp`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProject(row rowScanner) (*Project, error) {
+	var p Project
+	var lastError sql.NullString
+	if err := row.Scan(
+		&p.ID, &p.Name, &p.Path, &p.Ecosystem, &p.CreatedAt,
+		&p.LastAttemptAt, &p.LastStatus, &lastError, &p.LastSuccessAt, &p.ComponentCount, &p.SourceHash, &p.OsvStamp,
+	); err != nil {
+		return nil, err
+	}
+	p.LastError = nullString(lastError)
+	return &p, nil
+}
+
 func (s *Store) CreateProject(name, path, ecosystem string) (Project, error) {
 	created := Now()
 	res, err := s.db.Exec(
@@ -258,40 +439,37 @@ func isUniqueViolation(err error) bool {
 }
 
 func (s *Store) GetProject(id int64) (*Project, error) {
-	row := s.db.QueryRow("SELECT id, name, path, ecosystem, created_at FROM projects WHERE id = ?", id)
-	var p Project
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &p.Ecosystem, &p.CreatedAt); err != nil {
+	p, err := scanProject(s.db.QueryRow("SELECT "+projectColumns+" FROM projects WHERE id = ?", id))
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return &p, nil
+	return p, nil
 }
 
 func (s *Store) GetProjectByPath(path string) (*Project, error) {
-	row := s.db.QueryRow("SELECT id, name, path, ecosystem, created_at FROM projects WHERE path = ?", path)
-	var p Project
-	if err := row.Scan(&p.ID, &p.Name, &p.Path, &p.Ecosystem, &p.CreatedAt); err != nil {
+	p, err := scanProject(s.db.QueryRow("SELECT "+projectColumns+" FROM projects WHERE path = ?", path))
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	return &p, nil
+	return p, nil
 }
 
+// ListProjects returns every project with its current state: the latest
+// attempt (time, status, error) and the latest successful result (time,
+// component count, hit count).
 func (s *Store) ListProjects() ([]ProjectSummary, error) {
 	rows, err := s.db.Query(`
 		SELECT p.id, p.name, p.path, p.ecosystem, p.created_at,
-		       s.scanned_at AS last_scan_at,
-		       s.status AS last_status,
-		       COALESCE(s.component_count, 0) AS component_count,
-		       COALESCE((SELECT COUNT(*) FROM vulnerability_hits h WHERE h.snapshot_id = s.id), 0) AS vuln_count
+		       p.last_attempt_at, p.last_status, p.last_error, p.last_success_at,
+		       p.component_count,
+		       COALESCE((SELECT COUNT(*) FROM vulnerability_hits h WHERE h.project_id = p.id), 0) AS vuln_count
 		FROM projects p
-		LEFT JOIN snapshots s ON s.id = (
-			SELECT MAX(id) FROM snapshots WHERE project_id = p.id
-		)
 		ORDER BY p.id`)
 	if err != nil {
 		return nil, err
@@ -300,15 +478,15 @@ func (s *Store) ListProjects() ([]ProjectSummary, error) {
 	items := []ProjectSummary{}
 	for rows.Next() {
 		var item ProjectSummary
-		var lastScan, lastStatus sql.NullString
+		var lastError sql.NullString
 		if err := rows.Scan(
 			&item.ID, &item.Name, &item.Path, &item.Ecosystem, &item.CreatedAt,
-			&lastScan, &lastStatus, &item.ComponentCount, &item.VulnCount,
+			&item.LastAttemptAt, &item.LastStatus, &lastError, &item.LastSuccessAt,
+			&item.ComponentCount, &item.VulnCount,
 		); err != nil {
 			return nil, err
 		}
-		item.LastScanAt = nullString(lastScan)
-		item.LastStatus = nullString(lastStatus)
+		item.LastError = nullString(lastError)
 		items = append(items, item)
 	}
 	return items, rows.Err()
@@ -326,225 +504,99 @@ func (s *Store) DeleteProject(id int64) (bool, error) {
 	return n > 0, nil
 }
 
-// ---------- snapshots ----------
+// ---------- scan state ----------
 
-// CreateSnapshot stores one scan result. componentsJSON is the CycloneDX
-// components array, already marshaled; count is len(components).
-func (s *Store) CreateSnapshot(projectID int64, status string, componentsJSON []byte, count int, errMsg *string) (Snapshot, error) {
-	return s.CreateSnapshotWithFingerprint(projectID, status, componentsJSON, count, errMsg, "", "")
-}
-
-// CreateSnapshotWithFingerprint stores one scan result together with the
-// fingerprints (lockfile hash and OSV data stamp) observed before the scan, so
-// the automation service can tell whether a rescan is needed.
-func (s *Store) CreateSnapshotWithFingerprint(projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string) (Snapshot, error) {
-	return insertSnapshot(s.db, projectID, status, componentsJSON, count, errMsg, sourceHash, osvStamp)
-}
-
-type sqlExecer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}
-
-func insertSnapshot(exec sqlExecer, projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string) (Snapshot, error) {
-	if len(componentsJSON) == 0 {
-		componentsJSON = []byte("[]")
-	}
-	scannedAt := Now()
-	var errValue any
-	if errMsg != nil {
-		errValue = *errMsg
-	}
-	res, err := exec.Exec(
-		"INSERT INTO snapshots (project_id, scanned_at, status, component_count, components_json, error, source_hash, osv_stamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		projectID, scannedAt, status, count, string(componentsJSON), errValue, sourceHash, osvStamp,
-	)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return Snapshot{}, err
-	}
-	return Snapshot{
-		ID:             id,
-		ProjectID:      projectID,
-		ScannedAt:      scannedAt,
-		Status:         status,
-		ComponentCount: count,
-		ComponentsJSON: string(componentsJSON),
-		Error:          errMsg,
-		SourceHash:     sourceHash,
-		OsvStamp:       osvStamp,
-	}, nil
-}
-
-// SaveSnapshotWithHits inserts a snapshot and its vulnerability hits in one
-// transaction; any insert failure rolls back both.
-func (s *Store) SaveSnapshotWithHits(projectID int64, status string, componentsJSON []byte, count int, errMsg *string, sourceHash, osvStamp string, hits []HitInput) (Snapshot, error) {
+// SaveScanSuccess replaces the project's current result in one transaction:
+// the attempt and success state is updated and the project's previous hits
+// are replaced by hits. Any failure rolls back both the state and the hits.
+func (s *Store) SaveScanSuccess(projectID int64, componentCount int, sourceHash, osvStamp string, hits []HitInput) error {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return Snapshot{}, err
+		return err
 	}
 	defer tx.Rollback()
-	snapshot, err := insertSnapshot(tx, projectID, status, componentsJSON, count, errMsg, sourceHash, osvStamp)
+	now := Now()
+	res, err := tx.Exec(`
+		UPDATE projects SET
+		    last_attempt_at = ?, last_status = ?, last_error = NULL,
+		    last_success_at = ?, component_count = ?, source_hash = ?, osv_stamp = ?
+		WHERE id = ?`,
+		now, StatusSuccess, now, componentCount, sourceHash, osvStamp, projectID)
 	if err != nil {
-		return Snapshot{}, err
+		return err
 	}
-	if err := insertHits(tx, snapshot.ID, hits); err != nil {
-		return Snapshot{}, err
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrProjectNotFound
 	}
-	if err := tx.Commit(); err != nil {
-		return Snapshot{}, err
+	if _, err := tx.Exec("DELETE FROM vulnerability_hits WHERE project_id = ?", projectID); err != nil {
+		return err
 	}
-	return snapshot, nil
+	if err := insertHits(tx, projectID, hits); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// LatestSnapshotFingerprints returns the fingerprints stored with the project's
-// newest snapshot. ok is false when the project has no snapshot yet.
-func (s *Store) LatestSnapshotFingerprints(projectID int64) (sourceHash, osvStamp string, ok bool, err error) {
-	row := s.db.QueryRow(
-		"SELECT source_hash, osv_stamp FROM snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 1",
+// SaveScanFailure records a failed attempt and its fingerprints without
+// touching the project's current result: last_success_at, component_count and
+// the stored hits stay as the last successful scan left them.
+func (s *Store) SaveScanFailure(projectID int64, errMsg, sourceHash, osvStamp string) error {
+	res, err := s.db.Exec(`
+		UPDATE projects SET
+		    last_attempt_at = ?, last_status = ?, last_error = ?,
+		    source_hash = ?, osv_stamp = ?
+		WHERE id = ?`,
+		Now(), StatusFailed, errMsg, sourceHash, osvStamp, projectID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrProjectNotFound
+	}
+	return nil
+}
+
+// ProjectScanFingerprint returns the fingerprints stored by the project's
+// latest scan attempt. ok is false when the project has never been scanned.
+func (s *Store) ProjectScanFingerprint(projectID int64) (sourceHash, osvStamp string, ok bool, err error) {
+	var attemptAt string
+	err = s.db.QueryRow(
+		"SELECT last_attempt_at, source_hash, osv_stamp FROM projects WHERE id = ?",
 		projectID,
-	)
-	if err := row.Scan(&sourceHash, &osvStamp); err != nil {
+	).Scan(&attemptAt, &sourceHash, &osvStamp)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", "", false, nil
 		}
 		return "", "", false, err
 	}
-	return sourceHash, osvStamp, true, nil
-}
-
-func (s *Store) ListSnapshots(projectID int64) ([]SnapshotSummary, error) {
-	return s.listSnapshots(`
-		SELECT s.id, s.project_id, s.scanned_at, s.status, s.component_count, s.error,
-		       (SELECT COUNT(*) FROM vulnerability_hits h WHERE h.snapshot_id = s.id) AS vuln_count
-		FROM snapshots s WHERE s.project_id = ? ORDER BY s.id DESC`, projectID)
-}
-
-// ListAllSnapshots returns every project's snapshots, newest first.
-func (s *Store) ListAllSnapshots() ([]SnapshotSummary, error) {
-	return s.listSnapshots(`
-		SELECT s.id, s.project_id, s.scanned_at, s.status, s.component_count, s.error,
-		       (SELECT COUNT(*) FROM vulnerability_hits h WHERE h.snapshot_id = s.id) AS vuln_count
-		FROM snapshots s ORDER BY s.id DESC`)
-}
-
-func (s *Store) listSnapshots(query string, args ...any) ([]SnapshotSummary, error) {
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SnapshotSummary{}
-	for rows.Next() {
-		var item SnapshotSummary
-		var errText sql.NullString
-		if err := rows.Scan(&item.ID, &item.ProjectID, &item.ScannedAt, &item.Status, &item.ComponentCount, &errText, &item.VulnCount); err != nil {
-			return nil, err
-		}
-		item.Error = nullString(errText)
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return sourceHash, osvStamp, attemptAt != "", nil
 }
 
 // ---------- vulnerability hits ----------
 
-type HitInput struct {
-	ComponentName    string
-	ComponentVersion string
-	Ecosystem        string
-	OsvID            string
-	Summary          *string
-	Severity         *string
-	FixedVersion     *string
-	OsvURL           *string
-}
-
-func (s *Store) AddHits(snapshotID int64, hits []HitInput) (int, error) {
-	if len(hits) == 0 {
-		return 0, nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if err := insertHits(tx, snapshotID, hits); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(hits), nil
-}
-
-func insertHits(tx *sql.Tx, snapshotID int64, hits []HitInput) error {
-	if len(hits) == 0 {
-		return nil
-	}
-	stmt, err := tx.Prepare(`INSERT INTO vulnerability_hits
-		(snapshot_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, hit := range hits {
-		if _, err := stmt.Exec(
-			snapshotID, hit.ComponentName, hit.ComponentVersion, hit.Ecosystem, hit.OsvID,
-			nullable(hit.Summary), nullable(hit.Severity), nullable(hit.FixedVersion), nullable(hit.OsvURL),
-		); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// LatestSnapshotIDs returns each project's newest successful snapshot ID.
-func (s *Store) LatestSnapshotIDs(projectID *int64) (map[int64]int64, error) {
-	rows, err := s.db.Query(`
-		SELECT s.project_id, MAX(s.id) AS sid FROM snapshots s
-		JOIN projects p ON p.id = s.project_id
-		WHERE s.status = 'success'
-		GROUP BY s.project_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	mapping := map[int64]int64{}
-	for rows.Next() {
-		var pid, sid int64
-		if err := rows.Scan(&pid, &sid); err != nil {
-			return nil, err
-		}
-		mapping[pid] = sid
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+// HitsForProjects returns the current vulnerability hits of every project with
+// a successful scan, or of one project when projectID is set. A project whose
+// latest attempt failed still reports the hits of its last successful scan.
+func (s *Store) HitsForProjects(projectID *int64) ([]Hit, error) {
+	query := `SELECT h.id, h.project_id, h.component_name, h.component_version, h.ecosystem, h.osv_id,
+		h.summary, h.severity, h.fixed_version, h.osv_url
+		FROM vulnerability_hits h
+		JOIN projects p ON p.id = h.project_id
+		WHERE p.last_success_at <> ''`
+	args := []any{}
 	if projectID != nil {
-		if sid, ok := mapping[*projectID]; ok {
-			return map[int64]int64{*projectID: sid}, nil
-		}
-		return map[int64]int64{}, nil
+		query += " AND h.project_id = ?"
+		args = append(args, *projectID)
 	}
-	return mapping, nil
-}
-
-func (s *Store) HitsForSnapshots(snapshotIDs []int64) ([]Hit, error) {
-	if len(snapshotIDs) == 0 {
-		return []Hit{}, nil
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(snapshotIDs)), ",")
-	args := make([]any, len(snapshotIDs))
-	for i, id := range snapshotIDs {
-		args[i] = id
-	}
-	rows, err := s.db.Query(`SELECT id, snapshot_id, component_name, component_version, ecosystem, osv_id,
-		summary, severity, fixed_version, osv_url FROM vulnerability_hits
-		WHERE snapshot_id IN (`+placeholders+`) ORDER BY id`, args...)
+	query += " ORDER BY h.id"
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +605,7 @@ func (s *Store) HitsForSnapshots(snapshotIDs []int64) ([]Hit, error) {
 	for rows.Next() {
 		var h Hit
 		var summary, severity, fixed, url sql.NullString
-		if err := rows.Scan(&h.ID, &h.SnapshotID, &h.ComponentName, &h.ComponentVersion, &h.Ecosystem, &h.OsvID,
+		if err := rows.Scan(&h.ID, &h.ProjectID, &h.ComponentName, &h.ComponentVersion, &h.Ecosystem, &h.OsvID,
 			&summary, &severity, &fixed, &url); err != nil {
 			return nil, err
 		}
@@ -564,6 +616,28 @@ func (s *Store) HitsForSnapshots(snapshotIDs []int64) ([]Hit, error) {
 		hits = append(hits, h)
 	}
 	return hits, rows.Err()
+}
+
+func insertHits(tx *sql.Tx, projectID int64, hits []HitInput) error {
+	if len(hits) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`INSERT INTO vulnerability_hits
+		(project_id, component_name, component_version, ecosystem, osv_id, summary, severity, fixed_version, osv_url)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, hit := range hits {
+		if _, err := stmt.Exec(
+			projectID, hit.ComponentName, hit.ComponentVersion, hit.Ecosystem, hit.OsvID,
+			nullable(hit.Summary), nullable(hit.Severity), nullable(hit.FixedVersion), nullable(hit.OsvURL),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ProjectNames() (map[int64]string, error) {
@@ -582,31 +656,6 @@ func (s *Store) ProjectNames() (map[int64]string, error) {
 		names[id] = name
 	}
 	return names, rows.Err()
-}
-
-func (s *Store) SnapshotProjectMap(snapshotIDs []int64) (map[int64]int64, error) {
-	if len(snapshotIDs) == 0 {
-		return map[int64]int64{}, nil
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(snapshotIDs)), ",")
-	args := make([]any, len(snapshotIDs))
-	for i, id := range snapshotIDs {
-		args[i] = id
-	}
-	rows, err := s.db.Query("SELECT id, project_id FROM snapshots WHERE id IN ("+placeholders+")", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	mapping := map[int64]int64{}
-	for rows.Next() {
-		var id, pid int64
-		if err := rows.Scan(&id, &pid); err != nil {
-			return nil, err
-		}
-		mapping[id] = pid
-	}
-	return mapping, rows.Err()
 }
 
 func nullString(v sql.NullString) *string {

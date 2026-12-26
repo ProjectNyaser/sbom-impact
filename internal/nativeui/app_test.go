@@ -163,7 +163,7 @@ func openAddForm(t *testing.T, tt *ui.Tester) {
 	tt.Frame()
 }
 
-func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
+func TestNativeAddScanReportDelete(t *testing.T) {
 	app := setupNative(t)
 	npmDir := writeNativeNpmProject(t)
 	tt := ui.NewTester(app.View, 1280, 820)
@@ -220,7 +220,7 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("漏洞详情（全部项目最近一次成功快照）") {
+	if !tt.HasText("漏洞详情（全部项目最近一次成功扫描）") {
 		t.Fatalf("detail: %q", tt.Texts())
 	}
 	if !tt.HasText("XSS in vue server renderer") || !tt.HasText("受影响项目（1）") {
@@ -237,26 +237,17 @@ func TestNativeAddScanReportSnapshotsDelete(t *testing.T) {
 		t.Fatalf("after reset: %q", tt.Texts())
 	}
 
-	// Snapshot history from the project card.
+	// Back on the projects page the card shows the current result; there is no
+	// snapshot history entry to open.
 	if err := tt.Click("项目"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("查看快照"); err != nil {
-		t.Fatal(err)
+	if tt.HasText("查看快照") || tt.HasText("快照历史") || tt.HasText("返回项目列表") {
+		t.Fatalf("snapshot history entry still shown: %q", tt.Texts())
 	}
-	tt.Frame()
-	if !tt.HasText("扫描时间") || !tt.HasText("成功") {
-		t.Fatalf("snapshots: %q", tt.Texts())
-	}
-
-	// Back to the project list from the secondary snapshot view.
-	if err := tt.Click("返回项目列表"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("影响面报告") {
-		t.Fatalf("tabs missing after returning from snapshots: %q", tt.Texts())
+	if !tt.HasText("成功") || !tt.HasText("影响面报告") {
+		t.Fatalf("projects page after report: %q", tt.Texts())
 	}
 
 	// Delete with confirmation.
@@ -305,6 +296,10 @@ func TestNativeSelectEcosystemAndFailedScan(t *testing.T) {
 	waitFor(t, tt, "failed scan", func() bool {
 		return tt.HasText("扫描失败：requirements.txt 中没有 name==version 精确固定的依赖")
 	})
+	// The project card shows the failed attempt and no successful result yet.
+	if !tt.HasText("失败") || !tt.HasText("暂无成功结果") || !tt.HasText("失败原因：") {
+		t.Fatalf("failed state not visible: %q", tt.Texts())
+	}
 }
 
 func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
@@ -680,71 +675,72 @@ func TestNativeMaliciousPackageReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "malicious package detail", func() bool {
-		return tt.HasText("恶意包详情（全部项目最近一次成功快照）")
+		return tt.HasText("恶意包详情（全部项目最近一次成功扫描）")
 	})
 }
 
-func TestNativeSnapshotMissingProject(t *testing.T) {
-	app := setupNative(t)
-	app.snapProject.Set("999")
-	app.reloadSnapshots()
-	app.snapView.Set(true)
-	tt := ui.NewTester(app.View, 1280, 820)
-	tt.Frame()
-	if !tt.HasText("项目不存在或已被删除") || !tt.HasText("请返回项目列表重新选择。") {
-		t.Fatalf("missing project state: %q", tt.Texts())
-	}
-}
-
-func TestNativeSnapshotsAllProjects(t *testing.T) {
+func TestNativeFailedScanKeepsCurrentResult(t *testing.T) {
 	app := setupNative(t)
 	npmDir := writeNativeNpmProject(t)
-	pypiDir := writeNativePypiProject(t, "flask==2.0.0\n")
-	npmProject, err := service.CreateProject(app.st, service.CreateInput{Path: npmDir, Ecosystem: "npm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pypiProject, err := service.CreateProject(app.st, service.CreateInput{Path: pypiDir, Ecosystem: "pypi"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.ScanProject(app.st, npmProject.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.ScanProject(app.st, pypiProject.ID); err != nil {
-		t.Fatal(err)
-	}
-	app.reloadProjects()
-	app.reloadSnapshots()
-	app.snapView.Set(true)
-
 	tt := ui.NewTester(app.View, 1280, 820)
+	openAddForm(t, tt)
+	if err := tt.Focus("本地路径"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type(npmDir)
+	if err := tt.Click("添加项目"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
-	if got := len(app.snapshots.Peek()); got != 2 {
-		t.Fatalf("all projects snapshots = %d, want 2", got)
+	if err := tt.Click("扫描 demo-npm"); err != nil {
+		t.Fatal(err)
 	}
-	if !tt.HasText("全部项目") || !tt.HasText(npmProject.Name) || !tt.HasText(pypiProject.Name) {
-		t.Fatalf("all projects view: %q", tt.Texts())
-	}
-	if tt.HasText("选择项目查看快照历史") {
-		t.Fatalf("placeholder should be gone: %q", tt.Texts())
+	waitFor(t, tt, "first scan", func() bool {
+		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+	})
+	if tt.HasText("查看快照") || tt.HasText("快照历史") {
+		t.Fatalf("snapshot history entry shown: %q", tt.Texts())
 	}
 
-	// Filtering down to one project still lists just that project's snapshots.
-	app.snapProject.Set(projectIDString(pypiProject.ID))
-	app.reloadSnapshots()
-	tt.Frame()
-	if got := len(app.snapshots.Peek()); got != 1 {
-		t.Fatalf("single project snapshots = %d, want 1", got)
+	// Break the lockfile: the next scan fails but the current result stays.
+	if err := os.WriteFile(filepath.Join(npmDir, "package-lock.json"), []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if got := app.snapshots.Peek()[0].ProjectID; got != pypiProject.ID {
-		t.Fatalf("single project snapshot belongs to %d, want %d", got, pypiProject.ID)
+	if err := tt.Click("扫描 demo-npm"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, "failed scan", func() bool {
+		return tt.HasText("失败原因：")
+	})
+	if !tt.HasText("失败") || !tt.HasText("最近成功") || !tt.HasText("3") {
+		t.Fatalf("failed attempt not shown: %q", tt.Texts())
+	}
+	if tt.HasText("暂无成功结果") {
+		t.Fatalf("last successful result was lost: %q", tt.Texts())
+	}
+	projects, err := app.st.ListProjects()
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("projects: %+v %v", projects, err)
+	}
+	if projects[0].LastStatus != store.StatusFailed || projects[0].ComponentCount != 3 || projects[0].VulnCount != 2 {
+		t.Fatalf("current result lost after failure: %+v", projects[0])
+	}
+
+	// The report still shows the current valid hits.
+	if err := tt.Click("影响面报告"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("GHSA-test-lodash") || !tt.HasText("GHSA-test-vue") {
+		t.Fatalf("report after failed rescan: %q", tt.Texts())
+	}
+	if untracked := tt.Untracked(); len(untracked) > 0 {
+		t.Fatalf("untracked reads: %v", untracked)
 	}
 }
 
-func TestNativeAddFormToggleAndSnapshotView(t *testing.T) {
+func TestNativeAddFormToggle(t *testing.T) {
 	app := setupNative(t)
-	dir := writeNativeNpmProject(t)
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
 	if tt.HasText("选择文件夹…") {
@@ -764,29 +760,6 @@ func TestNativeAddFormToggleAndSnapshotView(t *testing.T) {
 	if tt.HasText("选择文件夹…") {
 		t.Fatalf("add form did not collapse: %q", tt.Texts())
 	}
-
-	p, err := service.CreateProject(app.st, service.CreateInput{Path: dir, Ecosystem: "npm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.ScanProject(app.st, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	app.reloadProjects()
-	app.reloadSnapshots()
-	tt.Frame()
-	if err := tt.Click("查看快照 demo-npm"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, tt, "secondary snapshot view", func() bool {
-		return app.snapView.Peek() && tt.HasText("返回项目列表") && tt.HasText("扫描时间") && !tt.HasText("影响面报告")
-	})
-	if err := tt.Click("返回项目列表"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, tt, "back to projects", func() bool {
-		return !app.snapView.Peek() && tt.HasText("影响面报告") && tt.HasText("demo-npm")
-	})
 }
 
 func TestShortenMiddle(t *testing.T) {

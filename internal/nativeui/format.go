@@ -53,25 +53,23 @@ func severityColor(v string) s.Color {
 	}
 }
 
-func statusLabel(v *string) string {
-	if v == nil || *v == "" {
+// statusLabel names a project's latest attempt status; the empty string means
+// the project has never been scanned.
+func statusLabel(v string) string {
+	switch v {
+	case "":
 		return "未扫描"
-	}
-	switch *v {
 	case "success":
 		return "成功"
 	case "failed":
 		return "失败"
 	default:
-		return *v
+		return v
 	}
 }
 
-func statusColor(v *string) s.Color {
-	if v == nil {
-		return s.Palette.TextMuted
-	}
-	switch *v {
+func statusColor(v string) s.Color {
+	switch v {
 	case "success":
 		return s.Palette.Success
 	case "failed":
@@ -89,11 +87,18 @@ func formatTime(iso string) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
-func lastScanText(v *string) string {
-	if v == nil || *v == "" {
+func lastScanText(iso string) string {
+	if iso == "" {
 		return "尚未扫描"
 	}
-	return formatTime(*v)
+	return formatTime(iso)
+}
+
+func lastSuccessText(iso string) string {
+	if iso == "" {
+		return "暂无成功结果"
+	}
+	return formatTime(iso)
 }
 
 func fixedText(v *string) string {

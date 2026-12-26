@@ -63,8 +63,8 @@ func severityOf(v *string) string {
 }
 
 // hitSeverity keeps MAL-* records out of the ordinary severity scale: they are
-// malicious packages, which have no CVSS rating, and old snapshots that stored
-// them as "unknown" are normalized the same way here.
+// malicious packages, which have no CVSS rating, and hits that stored them as
+// "unknown" are normalized the same way here.
 func hitSeverity(hit store.Hit) *string {
 	if osv.IsMaliciousID(hit.OsvID) {
 		sev := osv.MaliciousSeverity
@@ -73,20 +73,11 @@ func hitSeverity(hit store.Hit) *string {
 	return hit.Severity
 }
 
+// collect reads each project's current valid hits: the hits of its latest
+// successful scan. A project whose latest attempt failed keeps those hits, so
+// it still contributes to the report.
 func collect(st *store.Store, filters Filters) ([]Item, error) {
-	snapshotIDs, err := st.LatestSnapshotIDs(filters.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]int64, 0, len(snapshotIDs))
-	for _, sid := range snapshotIDs {
-		ids = append(ids, sid)
-	}
-	hits, err := st.HitsForSnapshots(ids)
-	if err != nil {
-		return nil, err
-	}
-	snapProject, err := st.SnapshotProjectMap(ids)
+	hits, err := st.HitsForProjects(filters.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +110,7 @@ func collect(st *store.Store, filters Filters) ([]Item, error) {
 		if filters.Component != nil && *filters.Component != "" && hit.ComponentName != *filters.Component {
 			continue
 		}
-		pid, ok := snapProject[hit.SnapshotID]
-		if !ok {
-			continue
-		}
+		pid := hit.ProjectID
 		key := dedupeKey{pid, hit.ComponentName, hit.ComponentVersion, hit.OsvID}
 		if seen[key] {
 			continue

@@ -125,7 +125,7 @@ func TestFingerprintOsvStampMatchesDataStamp(t *testing.T) {
 	}
 }
 
-func TestScanProjectRollsBackSnapshotWhenHitInsertFails(t *testing.T) {
+func TestScanProjectRollsBackWhenHitInsertFails(t *testing.T) {
 	osvDir := t.TempDir()
 	t.Setenv("OSV_DATA_DIR", osvDir)
 	writeOsvFixture(t, osvDir, "npm")
@@ -167,9 +167,16 @@ func TestScanProjectRollsBackSnapshotWhenHitInsertFails(t *testing.T) {
 	if scanErr == nil {
 		t.Fatalf("expected hit insert error from ScanProject, result=%+v", res)
 	}
-	snapshots, err := st.ListSnapshots(project.ID)
-	if err != nil || len(snapshots) != 0 {
-		t.Fatalf("snapshots after rolled-back scan = %+v err=%v, want none", snapshots, err)
+	got, err := st.GetProject(project.ID)
+	if err != nil || got == nil {
+		t.Fatalf("project after rolled-back scan: %+v %v", got, err)
+	}
+	if got.LastAttemptAt != "" || got.LastStatus != "" || got.LastSuccessAt != "" || got.ComponentCount != 0 {
+		t.Fatalf("rolled-back scan changed project state: %+v", got)
+	}
+	hits, err := st.HitsForProjects(&project.ID)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("rolled-back scan left hits: %+v %v", hits, err)
 	}
 }
 
@@ -197,13 +204,20 @@ func TestScanProjectStoresFingerprintsForSuccessAndFailure(t *testing.T) {
 	if _, err := ScanProject(st, good.ID); err != nil {
 		t.Fatal(err)
 	}
-	hash, stamp, ok, err := st.LatestSnapshotFingerprints(good.ID)
+	hash, stamp, ok, err := st.ProjectScanFingerprint(good.ID)
 	if err != nil || !ok || hash != wantHash || stamp != wantStamp {
 		t.Fatalf("success fingerprints = %q %q ok=%v err=%v; want %q %q", hash, stamp, ok, err, wantHash, wantStamp)
 	}
+	goodState, err := st.GetProject(good.ID)
+	if err != nil || goodState == nil {
+		t.Fatalf("good project: %+v %v", goodState, err)
+	}
+	if goodState.LastStatus != store.StatusSuccess || goodState.LastError != nil || goodState.LastSuccessAt == "" {
+		t.Fatalf("success state: %+v", goodState)
+	}
 
 	// A project whose lockfile cannot be parsed still stores its fingerprints
-	// on the failed snapshot.
+	// on the failed attempt.
 	badDir := t.TempDir()
 	writeLockfile(t, badDir, "package-lock.json", `{not json`)
 	bad, err := CreateProject(st, CreateInput{Path: badDir, Ecosystem: "npm"})
@@ -221,8 +235,90 @@ func TestScanProjectStoresFingerprintsForSuccessAndFailure(t *testing.T) {
 	if result.Status != "failed" {
 		t.Fatalf("scan result = %+v, want failed", result)
 	}
-	hash, stamp, ok, err = st.LatestSnapshotFingerprints(bad.ID)
+	hash, stamp, ok, err = st.ProjectScanFingerprint(bad.ID)
 	if err != nil || !ok || hash != badHash || stamp != badStamp {
 		t.Fatalf("failed fingerprints = %q %q ok=%v err=%v; want %q %q", hash, stamp, ok, err, badHash, badStamp)
+	}
+	badState, err := st.GetProject(bad.ID)
+	if err != nil || badState == nil {
+		t.Fatalf("bad project: %+v %v", badState, err)
+	}
+	if badState.LastStatus != store.StatusFailed || badState.LastError == nil || badState.LastSuccessAt != "" || badState.ComponentCount != 0 {
+		t.Fatalf("failed state: %+v", badState)
+	}
+}
+
+func TestScanProjectFailureKeepsLastSuccessfulResult(t *testing.T) {
+	osvDir := t.TempDir()
+	t.Setenv("OSV_DATA_DIR", osvDir)
+	writeOsvFixture(t, osvDir, "npm")
+	osvDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(osvDir, "npm.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := osvDB.Exec(`INSERT INTO vulns (pkg, osv_id, entry) VALUES ('lodash', 'GHSA-test-lodash', '{"s":"test","sev":"high","r":[["ECOSYSTEM",["i:0","f:5.0"]]]}')`); err != nil {
+		osvDB.Close()
+		t.Fatal(err)
+	}
+	osvDB.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "scan-state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	dir := t.TempDir()
+	lockfile := filepath.Join(dir, "package-lock.json")
+	if err := os.WriteFile(lockfile, []byte(`{"name":"demo","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.20"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project, err := CreateProject(st, CreateInput{Path: dir, Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	success, err := ScanProject(st, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if success.Status != "success" || success.ComponentCount != 1 || success.VulnCount != 1 {
+		t.Fatalf("first scan = %+v", success)
+	}
+	before, err := st.GetProject(project.ID)
+	if err != nil || before == nil {
+		t.Fatalf("project after success: %+v %v", before, err)
+	}
+	if before.LastStatus != store.StatusSuccess || before.LastError != nil || before.LastSuccessAt == "" || before.ComponentCount != 1 {
+		t.Fatalf("state after success: %+v", before)
+	}
+
+	// The lockfile breaks: the scan fails, but the previous result and its hits
+	// stay as the project's current result.
+	if err := os.WriteFile(lockfile, []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := ScanProject(st, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.Status != "failed" || failed.Error == nil {
+		t.Fatalf("second scan = %+v, want failed", failed)
+	}
+	after, err := st.GetProject(project.ID)
+	if err != nil || after == nil {
+		t.Fatalf("project after failure: %+v %v", after, err)
+	}
+	if after.LastStatus != store.StatusFailed || after.LastError == nil {
+		t.Fatalf("state after failure: %+v", after)
+	}
+	if after.LastSuccessAt != before.LastSuccessAt || after.ComponentCount != 1 {
+		t.Fatalf("failure lost the last successful result: before=%+v after=%+v", before, after)
+	}
+	if after.SourceHash == before.SourceHash {
+		t.Fatalf("failure did not store the new lockfile fingerprint: %+v", after)
+	}
+	hits, err := st.HitsForProjects(&project.ID)
+	if err != nil || len(hits) != 1 || hits[0].OsvID != "GHSA-test-lodash" {
+		t.Fatalf("hits after failure: %+v %v", hits, err)
 	}
 }

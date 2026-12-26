@@ -5,7 +5,6 @@ package service
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -82,7 +81,6 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 }
 
 type ScanResult struct {
-	SnapshotID     int64
 	Status         string
 	ComponentCount int
 	VulnCount      int
@@ -169,7 +167,9 @@ func lockfilesHash(project store.Project) string {
 }
 
 // ScanProject parses the project's lockfile, matches components against the
-// local per-ecosystem OSV databases and stores a new snapshot with its hits.
+// local per-ecosystem OSV databases and stores the result as the project's
+// current state. A successful scan replaces the stored hits; a parse failure
+// only records the failed attempt and keeps the previous result.
 func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	project, err := st.GetProject(projectID)
 	if err != nil {
@@ -182,11 +182,10 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	components, parseErr := sbom.ParseComponents(project.Path, project.Ecosystem)
 	if parseErr != nil {
 		message := parseErr.Error()
-		snapshot, err := st.CreateSnapshotWithFingerprint(project.ID, "failed", []byte("[]"), 0, &message, sourceHash, osvStamp)
-		if err != nil {
+		if err := st.SaveScanFailure(project.ID, message, sourceHash, osvStamp); err != nil {
 			return ScanResult{}, err
 		}
-		return ScanResult{SnapshotID: snapshot.ID, Status: "failed", Error: &message}, nil
+		return ScanResult{Status: store.StatusFailed, Error: &message}, nil
 	}
 
 	var warning *string
@@ -201,10 +200,6 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 		warning = &text
 	}
 
-	payload, err := json.Marshal(components)
-	if err != nil {
-		return ScanResult{}, err
-	}
 	hitInputs := make([]store.HitInput, 0, len(hits))
 	for _, hit := range hits {
 		summary := hit.Summary
@@ -220,13 +215,11 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 			OsvURL:           hit.OsvURL,
 		})
 	}
-	snapshot, err := st.SaveSnapshotWithHits(project.ID, "success", payload, len(components), nil, sourceHash, osvStamp, hitInputs)
-	if err != nil {
+	if err := st.SaveScanSuccess(project.ID, len(components), sourceHash, osvStamp, hitInputs); err != nil {
 		return ScanResult{}, err
 	}
 	return ScanResult{
-		SnapshotID:     snapshot.ID,
-		Status:         "success",
+		Status:         store.StatusSuccess,
 		ComponentCount: len(components),
 		VulnCount:      len(hits),
 		Warning:        warning,

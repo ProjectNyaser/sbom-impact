@@ -143,9 +143,6 @@ func (a *App) startBatchScan(c *ui.Context) {
 				}
 				a.reloadProjects()
 				a.reloadReport(a.currentFilters())
-				if a.snapView.Peek() && a.snapProject.Peek() == projectIDString(id) {
-					a.reloadSnapshots()
-				}
 			})
 		}
 		ctx.Post(func() {
@@ -186,15 +183,11 @@ func (a *App) deleteSelectedProjects() {
 		if a.filterProject.Peek() == projectIDString(target.id) {
 			a.filterProject.Set("")
 		}
-		if a.snapProject.Peek() == projectIDString(target.id) {
-			a.snapProject.Set("")
-		}
 	}
 	a.confirmBatchDelete.Set(false)
 	a.selectedProjects.Set(map[int64]bool{})
 	a.reloadProjects()
 	a.reloadReport(a.currentFilters())
-	a.reloadSnapshots()
 	if firstErr != nil {
 		a.projectsError.Set(firstErr.Error())
 		return
@@ -251,7 +244,7 @@ func (a *App) batchBar(c *ui.Context) {
 				}).
 				OnClick(func() { a.startBatchScan(c) })
 			ui.Show(func() bool { return a.confirmBatchDelete.Get() }, func() {
-				ui.Text("删除所选项目的全部快照与漏洞命中，无法恢复。").Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+				ui.Text("删除所选项目及其当前扫描结果与漏洞命中，无法恢复。").Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 				ui.Button(func() string {
 					return fmt.Sprintf("确认删除（%d）", a.selectedCountGet())
 				}).Label("确认批量删除").

@@ -9,30 +9,37 @@ import (
 
 func strPtr(v string) *string { return &v }
 
-func TestImpactReportKeepsLastSuccessfulSnapshotAfterFailure(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "failed-latest.db"))
+func openTestStore(t *testing.T, name string) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func TestImpactReportKeepsLastSuccessfulResultAfterFailure(t *testing.T) {
+	st := openTestStore(t, "failed-latest.db")
 	p, err := st.CreateProject("demo", `C:\demo-failed`, "npm")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sev := "high"
-	if _, err := st.SaveSnapshotWithHits(p.ID, "success", []byte("[]"), 1, nil, "h1", "s1", []store.HitInput{{
+	if err := st.SaveScanSuccess(p.ID, 1, "h1", "s1", []store.HitInput{{
 		ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm", OsvID: "GHSA-kept", Severity: &sev,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	msg := "parse failed"
-	failed, err := st.CreateSnapshot(p.ID, "failed", []byte("[]"), 0, &msg)
+	if err := st.SaveScanFailure(p.ID, "parse failed", "h2", "s2"); err != nil {
+		t.Fatal(err)
+	}
+	// A project that only ever failed has no current result.
+	never, err := st.CreateProject("never", `C:\never`, "npm")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AddHits(failed.ID, []store.HitInput{{
-		ComponentName: "stale", ComponentVersion: "1.0.0", Ecosystem: "npm", OsvID: "GHSA-failed-only",
-	}}); err != nil {
+	if err := st.SaveScanFailure(never.ID, "first scan failed", "h3", "s3"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,29 +50,98 @@ func TestImpactReportKeepsLastSuccessfulSnapshotAfterFailure(t *testing.T) {
 	if len(impact.Items) != 1 || impact.Items[0].OsvID != "GHSA-kept" || impact.Summary.Projects != 1 {
 		t.Fatalf("impact after failed scan = %+v, want last successful hit only", impact)
 	}
+	if len(impact.Items[0].Affected) != 1 || impact.Items[0].Affected[0].ProjectID != p.ID {
+		t.Fatalf("affected after failed scan = %+v", impact.Items[0].Affected)
+	}
 	detail, err := VulnDetail(st, "GHSA-kept")
 	if err != nil || detail == nil || len(detail.Affected) != 1 {
 		t.Fatalf("vuln detail after failed scan = %+v err=%v", detail, err)
 	}
+	// The project that never succeeded contributes nothing, even when filtered to it.
+	onlyNever, err := ImpactReport(st, Filters{ProjectID: &never.ID})
+	if err != nil || len(onlyNever.Items) != 0 || onlyNever.Summary.Projects != 0 {
+		t.Fatalf("failed-only project report = %+v err=%v", onlyNever, err)
+	}
+}
+
+func TestImpactReportReadsOnlyCurrentProjectHits(t *testing.T) {
+	st := openTestStore(t, "current-hits.db")
+	alpha, err := st.CreateProject("alpha", `C:\alpha`, "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := st.CreateProject("beta", `C:\beta`, "npm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sev := "high"
+	if err := st.SaveScanSuccess(alpha.ID, 2, "ha-1", "s1", []store.HitInput{
+		{ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm", OsvID: "GHSA-old", Severity: &sev},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveScanSuccess(beta.ID, 1, "hb-1", "s1", []store.HitInput{
+		{ComponentName: "vue", ComponentVersion: "3.5.41", Ecosystem: "npm", OsvID: "GHSA-beta", Severity: &sev},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// alpha is rescanned: its old hit is replaced by the current one.
+	if err := st.SaveScanSuccess(alpha.ID, 1, "ha-2", "s1", []store.HitInput{
+		{ComponentName: "axios", ComponentVersion: "1.0.0", Ecosystem: "npm", OsvID: "GHSA-current", Severity: &sev},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// beta's latest attempt fails: its current result stays in the report.
+	if err := st.SaveScanFailure(beta.ID, "parse failed", "hb-2", "s2"); err != nil {
+		t.Fatal(err)
+	}
+
+	impact, err := ImpactReport(st, Filters{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if impact.Summary.Vulnerabilities != 2 || impact.Summary.Projects != 2 {
+		t.Fatalf("summary = %+v, want 2 vulnerabilities in 2 projects", impact.Summary)
+	}
+	got := map[string]int64{}
+	for _, item := range impact.Items {
+		if len(item.Affected) != 1 {
+			t.Fatalf("item %s affected = %+v", item.OsvID, item.Affected)
+		}
+		got[item.OsvID] = item.Affected[0].ProjectID
+	}
+	if got["GHSA-current"] != alpha.ID || got["GHSA-beta"] != beta.ID {
+		t.Fatalf("report items = %v, want current hit of alpha and kept hit of beta", got)
+	}
+	if _, ok := got["GHSA-old"]; ok {
+		t.Fatalf("replaced hit still reported: %v", got)
+	}
+
+	onlyAlpha, err := ImpactReport(st, Filters{ProjectID: &alpha.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onlyAlpha.Items) != 1 || onlyAlpha.Items[0].OsvID != "GHSA-current" {
+		t.Fatalf("alpha report = %+v", onlyAlpha.Items)
+	}
+	onlyBeta, err := ImpactReport(st, Filters{ProjectID: &beta.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(onlyBeta.Items) != 1 || onlyBeta.Items[0].OsvID != "GHSA-beta" {
+		t.Fatalf("beta report = %+v", onlyBeta.Items)
+	}
 }
 
 func TestImpactReportSeparatesMaliciousPackages(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	st := openTestStore(t, "test.db")
 	p, err := st.CreateProject("demo", `C:\demo`, "npm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap, err := st.CreateSnapshot(p.ID, "success", []byte("[]"), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	high := "high"
 	unknown := "unknown"
-	if _, err := st.AddHits(snap.ID, []store.HitInput{
+	if err := st.SaveScanSuccess(p.ID, 0, "h", "s", []store.HitInput{
 		{
 			ComponentName: "lodash", ComponentVersion: "4.17.20", Ecosystem: "npm",
 			OsvID: "GHSA-test-lodash", Summary: strPtr("Prototype pollution in lodash"),
@@ -118,11 +194,7 @@ func TestImpactReportSeparatesMaliciousPackages(t *testing.T) {
 }
 
 func TestImpactReportKeepsPerAffectedFixedVersions(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "per-aff-fixed.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
+	st := openTestStore(t, "per-aff-fixed.db")
 	p, err := st.CreateProject("multi", `C:\multi`, "npm")
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +202,7 @@ func TestImpactReportKeepsPerAffectedFixedVersions(t *testing.T) {
 	sev := "high"
 	fixA := "2.0.1"
 	fixB := "3.1.0"
-	if _, err := st.SaveSnapshotWithHits(p.ID, "success", []byte("[]"), 2, nil, "h", "s", []store.HitInput{
+	if err := st.SaveScanSuccess(p.ID, 2, "h", "s", []store.HitInput{
 		{ComponentName: "pkg-a", ComponentVersion: "2.0.0", Ecosystem: "npm", OsvID: "GHSA-shared", Severity: &sev, FixedVersion: &fixA},
 		{ComponentName: "pkg-b", ComponentVersion: "3.0.0", Ecosystem: "npm", OsvID: "GHSA-shared", Severity: &sev, FixedVersion: &fixB},
 	}); err != nil {

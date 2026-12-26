@@ -27,8 +27,8 @@ type Options struct {
 	// Update syncs one ecosystem's OSV database; nil means
 	// osv.UpdateEcosystem(id, osv.UpdateOptions{Progress: ...}).
 	Update func(id string, progress func(string)) error
-	// Notify is called from the service goroutine after state changes or
-	// snapshots are written (UI reload hook).
+	// Notify is called from the service goroutine after state changes or scans
+	// are stored (UI reload hook).
 	Notify func()
 	// Now overrides time.Now (tests).
 	Now func() time.Time
@@ -256,7 +256,8 @@ func (s *Service) updateAll(ctx context.Context) {
 }
 
 // reconcile rescans every project whose lockfile hash or OSV data stamp differs
-// from its latest snapshot.
+// from its latest scan attempt. Failed scans store their fingerprints too, so a
+// project that keeps failing is retried only when its inputs change.
 func (s *Service) reconcile(ctx context.Context) {
 	projects, err := s.st.ListProjects()
 	if err != nil {
@@ -281,7 +282,7 @@ func (s *Service) reconcile(ctx context.Context) {
 			stamps[project.Ecosystem] = osvStamp
 		}
 		sourceHash := service.LockfileHash(project)
-		latestSource, latestOsv, ok, err := s.st.LatestSnapshotFingerprints(project.ID)
+		latestSource, latestOsv, ok, err := s.st.ProjectScanFingerprint(project.ID)
 		if err != nil {
 			s.opts.Logf("automation: read fingerprints for project %d: %v", project.ID, err)
 			s.recordError(err.Error())

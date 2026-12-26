@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"sbom-impact/internal/automation"
+	"sbom-impact/internal/service"
 )
 
 func TestAutomationStatusText(t *testing.T) {
@@ -38,25 +39,30 @@ func TestAutomationStatusText(t *testing.T) {
 	}
 }
 
-func TestAutomationNotifyReloadsSnapshotsOnlyWhenVisible(t *testing.T) {
+func TestAutomationNotifyReloadsProjectsAndReport(t *testing.T) {
 	app := setupNative(t)
 	app.AttachAutomation(automation.New(app.st, automation.Options{}), 10*time.Second, 0)
-	// A missing selected project makes reloadSnapshots set snapMissing=true,
-	// giving the test an observable marker for whether the reload ran.
-	app.snapProject.Set("999")
-	app.snapView.Set(false)
 	tt := ui.NewTester(app.View, 1280, 820)
 	tt.Frame()
-
-	app.AutomationNotify()
-	waitFor(t, tt, "automation notification", func() bool { return app.autoStatus.Peek() != "" })
-	if app.snapMissing.Peek() {
-		t.Fatal("hidden snapshot view was reloaded")
+	if got := len(app.projects.Peek()); got != 0 {
+		t.Fatalf("initial projects = %d, want 0", got)
 	}
 
-	app.snapView.Set(true)
+	// A project scanned outside the UI shows up after the automation notify.
+	project, err := service.CreateProject(app.st, service.CreateInput{Path: writeNativeNpmProject(t), Ecosystem: "npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanProject(app.st, project.ID); err != nil {
+		t.Fatal(err)
+	}
 	app.AutomationNotify()
-	waitFor(t, tt, "visible snapshot reload", func() bool { return app.snapMissing.Peek() })
+	waitFor(t, tt, "automation notification", func() bool {
+		return len(app.projects.Peek()) == 1 && app.reportData.Peek().Summary.Vulnerabilities == 2
+	})
+	if app.autoStatus.Peek() == "" {
+		t.Fatal("automation status not refreshed")
+	}
 }
 
 func TestHeaderShowsAutomationStatus(t *testing.T) {
