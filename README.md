@@ -66,9 +66,8 @@ sbom-impact/
 ├── main.go              # 原生 UI 入口；常驻服务；日志/配置/托盘接线；index 子命令
 ├── icon.go              # 内嵌应用/托盘图标 PNG（//go:embed）与尺寸校验
 ├── tray.go              # 系统托盘控制器（打开主窗口 / 退出）
-├── generate_windows.go  # //go:generate：Windows 输出 bin/sbom-impact.exe（-H=windowsgui）
+├── generate_windows.go  # //go:generate：Windows 先用 windres 编译资源，再输出 bin/sbom-impact.exe（-H=windowsgui）
 ├── generate_other.go    # //go:generate：其他平台输出 bin/sbom-impact
-├── rsrc_windows_amd64.syso # Windows 资源：exe 图标与版本信息 1.0.0（已入库）
 ├── assets/icon/         # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
 ├── docs/
 │   ├── requirements.md  # 需求分析
@@ -94,7 +93,7 @@ sbom-impact/
 
 ## 构建与运行
 
-从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 的 exe 图标与版本信息资源已预编译为 `rsrc_windows_amd64.syso` 入库。直接运行已构建的 exe 不需要任何运行时。重画图标时替换 `assets/icon/` 下的 PNG/ICO 并用 `windres` 重编 `app.rc` 即可。
+从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中，`go generate ./...` 会先把 `assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`（不入库），再构建 exe。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
 
 数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物在 `bin/`，所以数据落在 `bin/data/`；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
 
