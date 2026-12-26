@@ -3,7 +3,6 @@
 package nativeui
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -289,13 +288,15 @@ func (a *App) setScanning(id int64, scanning bool) {
 
 func scanMessage(result service.ScanResult) string {
 	if result.Status == "failed" {
-		return "扫描失败：" + deref(result.Error)
+		// The card reload shows status and failure reason from the database;
+		// repeating the same error under the stats is noise.
+		return ""
 	}
-	message := fmt.Sprintf("扫描完成：%d 个组件，%d 个漏洞命中", result.ComponentCount, result.VulnCount)
 	if result.Warning != nil && *result.Warning != "" {
-		message += "；" + *result.Warning
+		return *result.Warning
 	}
-	return message
+	// Counts are already shown in the card stats; only flag completion.
+	return "扫描完成"
 }
 
 // startScan runs the scan off the main thread and posts its result back to the

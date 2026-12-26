@@ -19,6 +19,20 @@ import (
 	"sbom-impact/internal/store"
 )
 
+func TestScanMessageOmitsDuplicateCounts(t *testing.T) {
+	if got := scanMessage(service.ScanResult{Status: store.StatusSuccess, ComponentCount: 3, VulnCount: 2}); got != "扫描完成" {
+		t.Fatalf("success message = %q, want 扫描完成", got)
+	}
+	warning := "该生态的漏洞库未准备"
+	if got := scanMessage(service.ScanResult{Status: store.StatusSuccess, ComponentCount: 1, Warning: &warning}); got != warning {
+		t.Fatalf("warning message = %q, want %q", got, warning)
+	}
+	errText := "broken"
+	if got := scanMessage(service.ScanResult{Status: store.StatusFailed, ComponentCount: 1, Error: &errText}); got != "" {
+		t.Fatalf("failed message = %q, want empty (card shows failure reason)", got)
+	}
+}
+
 func writeNativeIndex(t *testing.T, path, ecosystem string, entries map[string]map[string]any) {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
@@ -152,6 +166,22 @@ func waitFor(t *testing.T, tt *ui.Tester, what string, cond func() bool) {
 	}
 }
 
+func waitProjectSummary(t *testing.T, tt *ui.Tester, st *store.Store, name string, components, vulns int) {
+	t.Helper()
+	waitFor(t, tt, name+" scan summary", func() bool {
+		projects, err := st.ListProjects()
+		if err != nil {
+			return false
+		}
+		for _, p := range projects {
+			if p.Name == name && p.LastStatus == store.StatusSuccess && p.ComponentCount == components && p.VulnCount == vulns {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func openAddForm(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if tt.HasText("选择文件夹…") {
@@ -186,7 +216,7 @@ func TestNativeAddScanReportDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "scan result", func() bool {
-		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+		return tt.HasText("扫描完成")
 	})
 
 	if err := tt.Click("影响面报告"); err != nil {
@@ -285,7 +315,7 @@ func TestNativeFailedScanShowsAggregateState(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "failed scan", func() bool {
-		return tt.HasText("扫描失败：requirements.txt 中没有 name==version 精确固定的依赖")
+		return tt.HasText("失败原因：requirements.txt 中没有 name==version 精确固定的依赖")
 	})
 	// The project card shows the failed attempt and no successful result yet.
 	if !tt.HasText("失败") || !tt.HasText("暂无成功结果") || !tt.HasText("失败原因：") {
@@ -315,15 +345,11 @@ func TestNativeReportSeverityAndProjectFilters(t *testing.T) {
 	if err := tt.Click("扫描 demo-npm"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, tt, "npm scan", func() bool {
-		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
-	})
+	waitProjectSummary(t, tt, app.st, "demo-npm", 3, 2)
 	if err := tt.Click("扫描 demo-pypi"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, tt, "pypi scan", func() bool {
-		return tt.HasText("扫描完成：1 个组件，1 个漏洞命中")
-	})
+	waitProjectSummary(t, tt, app.st, "demo-pypi", 1, 1)
 
 	if err := tt.Click("影响面报告"); err != nil {
 		t.Fatal(err)
@@ -404,7 +430,7 @@ func TestNativeScanLoadingState(t *testing.T) {
 	}
 	close(release)
 	waitFor(t, tt, "scan completion", func() bool {
-		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+		return tt.HasText("扫描完成")
 	})
 	if tt.HasText("扫描中…") {
 		t.Fatalf("loading label still shown: %q", tt.Texts())
@@ -471,7 +497,7 @@ func TestNativeReportListVirtualizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "bulk scan", func() bool {
-		return tt.HasText(fmt.Sprintf("扫描完成：1 个组件，%d 个漏洞命中", total))
+		return tt.HasText("扫描完成")
 	})
 	if err := tt.Click("影响面报告"); err != nil {
 		t.Fatal(err)
@@ -555,7 +581,7 @@ func TestNativeScanCancelledOnTabSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("扫描中…") || tt.HasText("扫描完成：9 个组件，9 个漏洞命中") {
+	if tt.HasText("扫描中…") || tt.HasText("扫描完成") {
 		t.Fatalf("cancelled scan changed state: %q", tt.Texts())
 	}
 	if !tt.HasText("尚未扫描") {
@@ -677,7 +703,7 @@ func TestNativeFailedScanKeepsCurrentResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "first scan", func() bool {
-		return tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+		return tt.HasText("扫描完成")
 	})
 	if tt.HasText("查看快照") || tt.HasText("快照历史") {
 		t.Fatalf("snapshot history entry shown: %q", tt.Texts())

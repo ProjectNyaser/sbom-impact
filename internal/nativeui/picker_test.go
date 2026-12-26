@@ -230,7 +230,7 @@ func TestNativeMixedProjectCardShowsBadgesAndAggregateScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, "mixed project scan", func() bool {
-		return tt.HasText("扫描完成：2 个组件，2 个漏洞命中")
+		return tt.HasText("扫描完成")
 	})
 	states, err := app.st.ListProjectEcosystems(project.ID)
 	if err != nil {

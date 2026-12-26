@@ -145,7 +145,7 @@ func TestNativeBatchScanAndDelete(t *testing.T) {
 		}
 		return projectSummaryStatus(t, app.st, alpha.ID) == "success" &&
 			projectSummaryStatus(t, app.st, beta.ID) == "success" &&
-			tt.HasText("扫描完成：3 个组件，2 个漏洞命中")
+			tt.HasText("扫描完成")
 	})
 	if app.batchProgress.Peek() != "" {
 		t.Fatalf("batch progress not cleared: %q", app.batchProgress.Peek())
