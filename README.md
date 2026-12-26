@@ -74,7 +74,7 @@ sbom-impact/
 │   ├── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
 │   └── defense-notes.md # 答辩演示脚本与预问预答
 ├── paper/
-├── tools/build/         # Windows 构建辅助：在 bin/build-stage 暂存包、生成资源并编译 exe
+├── tools/build/         # Windows 构建辅助：在 obj/build-stage 暂存包、生成资源并编译 exe
 ├── internal/
 │   ├── ecosystem/       # 生态组件接口、注册表、16 个生态解析器、规范化、版本比较、PURL、目录探测
 │   ├── store/           # SQLite（projects / snapshots / vulnerability_hits，含旧 CHECK 迁移）
@@ -87,14 +87,15 @@ sbom-impact/
 │   ├── nativeui/        # 原生 UI：项目、报告、漏洞库三个页签 + 项目内二级快照视图；项目批量选择/扫描/删除；页头常驻状态行与主题切换
 │   ├── osvindex/        # index 子命令逻辑（update / list）
 │   ├── paths/           # 数据根（环境变量 > exe 目录 > cwd）与 data/logs/app.log 轮转
-└── bin/                 # 构建产物目录（不入库；go build -o 自动创建）
+├── obj/                 # 构建中间目录（不入库；暂存包与生成的资源）
+└── bin/                 # 最终构建产物目录（不入库；go build -o 自动创建）
     ├── sbom-impact.exe  # 构建产物（拷到哪，data/ 就落在哪）
     └── data/            # SQLite 数据库、各生态 OSV 数据、config.json、logs/（不入库）
 ```
 
 ## 构建与运行
 
-从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中。`go generate ./...` 调用 `tools/build`：把根包暂存到 `bin/build-stage`，在那里用 `windres` 把 `assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`，再编译输出 `bin/sbom-impact.exe`，结束后清理暂存目录；源码树不落构建产物。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
+从源码构建需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 上还需要 MSYS2 的 `windres` 在 PATH 中。`go generate ./...` 调用 `tools/build`：把根包暂存到 `obj/build-stage`，在那里用 `windres` 把 `assets/icon/app.rc` 编译成 `rsrc_windows_amd64.syso`，再编译输出 `bin/sbom-impact.exe`，结束后清理暂存目录；源码树不落构建产物。其他平台不需要 `windres`。直接运行已构建的 exe 不需要任何运行时；重画图标时替换 `assets/icon/` 下的 PNG/ICO，构建时会自动重编资源。
 
 数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物在 `bin/`，所以数据落在 `bin/data/`；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
 

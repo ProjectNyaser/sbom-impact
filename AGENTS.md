@@ -21,7 +21,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 - `bin/` 构建产物目录（不入库，由 `go build -o` 自动创建；`bin/sbom-impact.exe` 与 `bin/data/` 同级，拷到哪数据就落在哪）
 - `main.go` 窗口入口（`ui.View(app.View)` 原生 UI；`paths.OpenLog` 重定向日志、`config.Load` 读配置并驱动 automation 间隔、`setupTray` 托盘与关窗隐藏到托盘；`index` 子命令）
 - `tray.go` 系统托盘控制器（`setupTray(openWindow, quit)`，左键或菜单打开主窗口，菜单退出；创建失败记日志并退回关窗即退出）
-- `icon.go` 内嵌 `assets/icon/icon-256.png`（窗口/任务栏）与 `assets/icon/tray-32.png`（托盘）并校验尺寸；`assets/icon/` 保留图标 PNG/ICO 与 `app.rc`，`rsrc_windows_amd64.syso`（exe 图标与版本信息 1.0.0）由构建期 `tools/build` 在 `bin/build-stage` 暂存目录生成，源码树不落该文件
+- `icon.go` 内嵌 `assets/icon/icon-256.png`（窗口/任务栏）与 `assets/icon/tray-32.png`（托盘）并校验尺寸；`assets/icon/` 保留图标 PNG/ICO 与 `app.rc`，`rsrc_windows_amd64.syso`（exe 图标与版本信息 1.0.0）由构建期 `tools/build` 在 `obj/build-stage` 暂存目录生成，源码树不落该文件
 - `internal/ecosystem/` 注册表、16 个生态解析器（npm/pypi/maven/go/crates.io/rubygems/packagist/nuget/hex/pub/swifturl/github-actions/cran/hackage/opam/julia）、规范化、版本比较、PURL、目录探测 `Detect`（只检查各生态解析器支持的入口文件，顺序见 `detect.go`）
 - `internal/nativeui/` 原生 UI 三个一级页签（项目、影响面报告、漏洞库）+ 项目内二级快照视图；页头显示常驻服务状态行（每 2 秒轮询 `Status()`）与一个主题轮换图标按钮（跟随系统 → 浅色 → 深色循环，默认跟随系统，图标随当前模式切换；`theme.go` 经 `mygo.Theme.SetSource` 同步窗口外观）；项目页右上角「添加项目」按钮展开/收起紧凑添加表单（默认收起），卡片「查看快照」进入二级快照视图（带「返回项目列表」）；空库时项目页提示直接给「一键下载漏洞数据（约 320 MB）」并切到漏洞库页启动全量更新；自动重扫后经 `AutomationNotify` 回到 UI 线程刷新各页面的数据；项目列表支持多选（卡片选择框与全选/取消全选）及批量扫描、批量删除（二次确认，逐项目顺序扫描、进度显示、任务中禁用相关按钮）；项目/漏洞/快照列表虚拟化，文本筛选 300ms 防抖，单项目扫描异步并在切页/关窗时丢弃回调，批量扫描改用根 context 在切页后继续并保留进度；添加项目支持「选择文件夹…」（`mygo.Dialog.Open` 在 goroutine 中调用，`c.Post` 回 UI 线程，弹窗期间禁用）与路径变化自动识别生态（`Detect`，可手动覆盖，同一路径不重复覆盖；选择/输入路径与识别规则见 README）；漏洞库页只有就绪/未准备两态，单行更新与一键更新异步执行、显示进度与错误、完成后刷新状态、任务中禁用按钮；无可用漏洞库时项目页给出提示与跳转
 - `internal/service/` 项目添加/扫描（原生 UI 直接调用）；`Fingerprint(project)` 计算锁文件 sha256 与 OSV 戳
@@ -47,7 +47,7 @@ sbom-impact：基于 SBOM 的多项目依赖漏洞影响面分析系统。
 
 构建与运行：
 
-- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 由 `go run ./tools/build` 把根包暂存到 `bin/build-stage`，用 `windres` 在暂存目录生成 `rsrc_windows_amd64.syso`，再 `go build -trimpath -ldflags=-H=windowsgui -o bin/sbom-impact.exe ./bin/build-stage`，结束后删除暂存目录；其他平台为 `go build -trimpath -o bin/sbom-impact .`；产物只在 `bin/`；Windows 构建需要 MSYS2 的 `windres` 在 PATH 中；Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）；exe 图标与 `VERSIONINFO` 1.0.0 来自构建期在 `bin/build-stage` 生成的 `rsrc_windows_amd64.syso`
+- 构建：`go generate ./...`（按当前 GOOS 执行 `generate_windows.go` 或 `generate_other.go` 里的 `//go:generate`：Windows 由 `go run ./tools/build` 把根包暂存到 `obj/build-stage`，用 `windres` 在暂存目录生成 `rsrc_windows_amd64.syso`，再 `go build -trimpath -ldflags=-H=windowsgui -o bin/sbom-impact.exe ./obj/build-stage`，结束后删除暂存目录；其他平台为 `go build -trimpath -o bin/sbom-impact .`；产物只在 `bin/`；Windows 构建需要 MSYS2 的 `windres` 在 PATH 中；Windows 不带控制台窗口；`index` 子命令写继承的 stdout，PowerShell 下接管道可等待并取退出码）；exe 图标与 `VERSIONINFO` 1.0.0 来自构建期在 `obj/build-stage` 生成的 `rsrc_windows_amd64.syso`
 - 运行：`bin\sbom-impact.exe`（数据根 = exe 所在目录；开发时就是 `bin/`，所以 `bin/data/` 落在 exe 旁边）
 - 日志：`data/logs/app.log`（超 1 MiB 轮转）；配置：`data/config.json`（可选）与环境变量
 - 测试：`go test ./...`；静态检查 `go vet ./...`

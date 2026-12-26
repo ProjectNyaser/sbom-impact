@@ -1,6 +1,6 @@
 // Command build builds the Windows GUI executable in bin/.
 //
-// The root package is staged under bin/build-stage so windres can emit the
+// The root package is staged under obj/build-stage so windres can emit the
 // resource object next to the package without writing generated files into the
 // source tree. The staging directory is removed after the build.
 package main
@@ -26,7 +26,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	stage := filepath.Join(root, "bin", "build-stage")
+	stage := filepath.Join(root, "obj", "build-stage")
 	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func run() error {
 		"-trimpath",
 		"-ldflags=-H=windowsgui",
 		"-o", exe,
-		"./bin/build-stage",
+		"./obj/build-stage",
 	); err != nil {
 		return fmt.Errorf("go build: %w", err)
 	}
