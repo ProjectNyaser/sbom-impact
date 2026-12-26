@@ -4,8 +4,7 @@
 .env.*.local
 
 # 构建产物
-/bin/*
-!/bin/.gitkeep
+/bin/
 
 # 本地代理工作树
 .hana/

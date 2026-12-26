@@ -69,7 +69,7 @@ sbom-impact/
 ├── generate_windows.go  # //go:generate：Windows 输出 bin/sbom-impact.exe（-H=windowsgui）
 ├── generate_other.go    # //go:generate：其他平台输出 bin/sbom-impact
 ├── rsrc_windows_amd64.syso # Windows 资源：exe 图标与版本信息 1.0.0（已入库）
-├── assets/icon/         # 图标源与生成器（generate_icon.py、icon-256.png、tray-32.png、icon.ico、app.rc）
+├── assets/icon/         # 图标资源（icon-256.png、tray-32.png、icon.ico、app.rc）
 ├── docs/
 │   ├── requirements.md  # 需求分析
 │   ├── design.md        # 系统设计：架构、表结构、服务接口、OSV 单文件
@@ -87,14 +87,14 @@ sbom-impact/
 │   ├── nativeui/        # 原生 UI：项目、报告、漏洞库三个页签 + 项目内二级快照视图；项目批量选择/扫描/删除；页头常驻状态行与主题切换
 │   ├── osvindex/        # index 子命令逻辑（update / list）
 │   ├── paths/           # 数据根（环境变量 > exe 目录 > cwd）与 data/logs/app.log 轮转
-└── bin/                 # 构建产物目录（不入库，仅保留 .gitkeep）
+└── bin/                 # 构建产物目录（不入库；go build -o 自动创建）
     ├── sbom-impact.exe  # 构建产物（拷到哪，data/ 就落在哪）
     └── data/            # SQLite 数据库、各生态 OSV 数据、config.json、logs/（不入库）
 ```
 
 ## 构建与运行
 
-从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 的 exe 图标与版本信息资源已预编译为 `rsrc_windows_amd64.syso` 入库。直接运行已构建的 exe 不需要任何运行时。只有重画图标时才需要运行 `python assets/icon/generate_icon.py`（依赖 Pillow 与 MSYS2 的 `windres`），它会同时重编该资源文件。
+从源码构建只需要 Go 1.27+（在 PATH 中），不需要 Node 或额外构建脚本；Windows 的 exe 图标与版本信息资源已预编译为 `rsrc_windows_amd64.syso` 入库。直接运行已构建的 exe 不需要任何运行时。重画图标时替换 `assets/icon/` 下的 PNG/ICO 并用 `windres` 重编 `app.rc` 即可。
 
 数据目录规则：`SBOM_IMPACT_ROOT` > exe 所在目录 > 当前工作目录。开发时构建产物在 `bin/`，所以数据落在 `bin/data/`；发布时把 `sbom-impact.exe` 拷到哪，`data/` 就跟着落在哪，不看快捷方式的起始位置。
 
