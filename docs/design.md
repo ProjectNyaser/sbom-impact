@@ -52,7 +52,7 @@ flowchart LR
 | 逻辑层 | `internal/ecosystem/`、`internal/sbom/`、`internal/osv/`、`internal/report/` | 生态注册表与解析/比较规则、lockfile 解析与 SBOM 生成、OSV 匹配、影响面聚合 |
 | 数据层 | `internal/store/` | SQLite 表读写（modernc.org/sqlite，旧 ecosystem CHECK、旧 snapshots 历史、旧 hits.snapshot_id 与旧 per-ecosystem 项目行自动迁移为项目 + 多生态） |
 | 配置与日志 | `internal/config/`、`internal/paths/` | `data/config.json` + 环境变量覆盖（`poll_seconds` / `auto_update` / `auto_update_hours`）；数据根（`SBOM_IMPACT_ROOT` > exe 目录 > cwd）；`data/logs/app.log` 落盘与 1 MiB 轮转 |
-| 常驻自动化 | `internal/automation/` | 进程内单 goroutine 服务：启动对账、每 60 秒指纹轮询、变化才重扫、每 6 小时对已就绪生态增量更新、状态供页头显示 |
+| 常驻自动化 | `internal/automation/` | 进程内单 goroutine 服务：启动对账、每 60 秒重新探测新生态并按指纹轮询、变化才重扫、每 6 小时对已就绪生态增量更新、状态供页头显示 |
 | 漏洞库同步 | `internal/osvindex/`、`internal/osv/fetch.go`、`index.go`、`update.go` | 下载 all.zip、写单文件 `records + vulns + meta`、集合同构 CSV 增量/全量 diff、状态查询 |
 
 应用是单进程桌面程序，界面直接调用内部包函数，不提供 HTTP 接口；早期 Python 实现、`--webview` 模式与 Vue 前端已移出仓库。
@@ -78,6 +78,8 @@ flowchart LR
 npm → pypi → crates.io → rubygems → packagist → nuget → hex → pub → swifturl → cran → hackage → opam → julia → maven → go → github-actions。
 
 同一生态内严格按该组件 `Lockfiles()` 的顺序检查：npm 为 `package-lock.json` → `pnpm-lock.yaml`；pypi 为 `requirements.txt` → `uv.lock` → `pyproject.toml`；nuget 为 `packages.lock.json` → `packages.config`；opam 为 `opam.locked` → `*.opam.locked` → `opam.lock`；github-actions 为 `.github/workflows/*.yml` → `.github/workflows/*.yaml`；其余生态各一个入口文件。`package.json`、`yarn.lock`、`Pipfile`、`Cargo.toml`、`Gemfile`、`*.csproj` 等解析器不支持的文件不再作为识别证据。按上述顺序逐条 glob，多个 glob 命中按文件名排序取第一个；evidence 返回相对项目根的斜杠路径。空目录、不存在的路径、文件路径均无候选。路径不变时不重复检测；路径变化重新检测并更新只读预览。`Detect` 保留为 `DetectCandidates` 首项包装。
+
+持续发现：添加项目后，常驻服务每轮对账（`runCycle` 开头）与手动扫描 `ScanProject` 前都会调用 `service.SyncProjectEcosystems` 重新探测目录，把候选里尚未出现在 `project_ecosystems` 的生态追加进项目并纳入本轮扫描；已存在生态的状态与命中不因探测而改变。依赖文件消失时不会自动删行，现有生态的指纹变化触发一次失败扫描并保留其上次成功结果。
 
 ## 3. 核心数据库表结构与 ER 图
 
@@ -184,8 +186,10 @@ erDiagram
 | `CreateProject(st, in)` | `internal/service` | 校验路径并自动发现全部受支持生态，按项目一次性接入，路径去重 | `CreateInput{Name, Path}`（`Name` 可空，默认目录名） | `store.Project`、`error` |
 | `ScanProject(st, projectID)` | `internal/service` | 逐生态解析依赖、匹配漏洞并聚合结果；每个生态独立成功或失败 | 项目 id | `ScanResult`、`error` |
 | `ScanProjectEcosystem(st, projectID, ecosystemID)` | `internal/service` | 扫描单个生态，成功只替换该生态当前结果与命中；失败只更新该生态尝试状态并保留其上次成功结果 | 项目 id、生态 id | `ScanResult`、`error` |
+| `SyncProjectEcosystems(st, projectID)` | `internal/service` | 重新探测项目目录，只追加尚未记录的生态；已存在生态与命中不动 | 项目 id | 新增生态 id 列表、`error` |
 | `st.ListProjects()` | `internal/store` | 项目列表（聚合各生态的最近尝试与最近成功摘要，带全部生态 id） | 无 | `[]ProjectSummary`、`error` |
 | `st.ListProjectEcosystems(projectID)` | `internal/store` | 项目的逐生态状态与指纹 | 项目 id | `[]ProjectEcosystem`、`error` |
+| `st.AddProjectEcosystem(projectID, ecosystem)` | `internal/store` | 幂等追加一个生态行（已存在或项目不存在都不重复） | 项目 id、生态 id | `inserted bool`、`error` |
 | `st.DeleteProject(id)` | `internal/store` | 删除项目及其当前命中（级联） | 项目 id | `error` |
 | `st.SaveScanSuccess(...)` | `internal/store` | 单事务更新该生态最近成功状态并只替换该生态 hits | 项目 id、生态 id、组件数、指纹、`[]HitInput` | `error` |
 | `st.SaveScanFailure(...)` | `internal/store` | 只更新该生态最近尝试状态/错误/指纹，保留其上次成功结果 | 项目 id、生态 id、错误文案、指纹 | `error` |
@@ -252,7 +256,7 @@ type ScanResult struct {
 5. 每个生态只维护一个 OSV SQLite 文件（`records + vulns + meta`），匹配直接读 `vulns`，缺文件时返回空并提示先更新漏洞库。
 6. 生态通过 `internal/ecosystem` 注册表可扩展；`project_ecosystems.ecosystem` 存注册表 id，旧 npm/pypi 值与文件名不变。
 7. `modified_id.csv` 与 `records` 集合同构：先入临时表 `incoming`，轻量与全量 diff 共用同一段差异逻辑；水位线直接取 `MAX(records.modified)`；`modified_id.csv` 以 `ETag` / `Last-Modified` 做条件请求，未变时 304 跳过正文；`index update` 默认轻量增量，周期 7 天全量 diff 兜底；withdrawn 写 `records` 不生成 `vulns` 行。
-8. 常驻自动化在进程内以单 goroutine 运行，不另起进程、不做系统服务；去重靠每个项目下每个生态最近一次尝试的指纹：`source_hash`（锁文件内容 sha256）与 `osv_stamp`（`MAX(records.modified)|COUNT(*)`）都没变就不重扫；手动「扫描」始终重新扫描并替换当前结果；项目使用缺失生态时只为该生态下载 `all.zip`（添加项目后立即触发、启动时补查已有项目、失败后至少隔 1 小时重试），下载后自动扫描；周期自动更新只针对已有本地数据库的生态；手动更新与自动更新共用同一把互斥锁（`App.indexMu`）；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新（监视与重扫照常）。
+8. 常驻自动化在进程内以单 goroutine 运行，不另起进程、不做系统服务；每轮先重新探测各项目目录并追加新生态；去重靠每个项目下每个生态最近一次尝试的指纹：`source_hash`（锁文件内容 sha256）与 `osv_stamp`（`MAX(records.modified)|COUNT(*)`）都没变就不重扫；手动「扫描」始终重新扫描并替换当前结果；项目使用缺失生态时只为该生态下载 `all.zip`（添加项目后立即触发、启动时补查已有项目、失败后至少隔 1 小时重试），下载后自动扫描；周期自动更新只针对已有本地数据库的生态；手动更新与自动更新共用同一把互斥锁（`App.indexMu`）；`auto_update: false` 或 `SBOM_IMPACT_AUTO_UPDATE=off` 关闭自动更新（监视与重扫照常）。
 9. 生产路径解析不嗅探开发标记：数据根 = `SBOM_IMPACT_ROOT` > exe 所在目录 > cwd；开发时构建产物就建在 `bin/`，发布时 exe 拷到哪数据就落在哪；日志写 `data/logs/app.log`；配置放 `data/config.json` 并允许环境变量覆盖；窗口关闭时托盘可用则隐藏到托盘保持常驻服务运行，托盘不可用则随窗口退出；界面主题（暖纸/青夜）只影响原生 UI token，不改变业务数据。
 10. MAL 恶意包与 CVE/GHSA 一同接入但不混入严重级别量表：按 `MAL-` 前缀识别，匹配和报告统一记为 `malicious`（旧库里的 `unknown` 在报告层归一化，无需重建库），排在严重之前；无修复版本时界面显示「无修复版本（建议移除）」。
 11. GUI 模式启动时获取 Windows 命名互斥体 `Local\sbom-impact-single-instance`，已有实例则唤起主窗口后退出，避免多开写同一 SQLite；`index` 子命令在锁之前处理，不阻塞命令行。

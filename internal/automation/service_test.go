@@ -457,6 +457,91 @@ func TestServiceReconcilesMultiEcosystemProjectIndependently(t *testing.T) {
 	}
 }
 
+func TestServiceDiscoversNewEcosystemAndMarksMissingFileFailed(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := newTestStore(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(lockContent("4.17.20")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project, err := st.CreateProject("dynamic", dir, []string{"npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	counts := map[string]int{}
+	scan := func(id int64, eco string) (service.ScanResult, error) {
+		mu.Lock()
+		counts[eco]++
+		mu.Unlock()
+		return service.ScanProjectEcosystem(st, id, eco)
+	}
+	countOf := func(eco string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return counts[eco]
+	}
+	hasEcosystem := func(eco string) bool {
+		projects, err := st.ListProjects()
+		if err != nil || len(projects) != 1 {
+			return false
+		}
+		for _, id := range projects[0].Ecosystems {
+			if id == eco {
+				return true
+			}
+		}
+		return false
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := New(st, Options{
+		Interval: testInterval,
+		Scan:     scan,
+		Update:   func(string, func(string)) error { return nil },
+		Logf:     func(string, ...any) {},
+	})
+	svc.Start(ctx)
+
+	waitFor(t, "initial npm scan", func() bool { return countOf("npm") == 1 })
+	if err := os.WriteFile(filepath.Join(dir, "requirements.txt"), []byte("flask==3.0.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pypi discovery and scan", func() bool {
+		return hasEcosystem("pypi") && countOf("pypi") == 1 &&
+			projectEcoState(t, st, project.ID, "pypi").LastStatus == store.StatusSuccess
+	})
+	settle(testInterval)
+	if countOf("npm") != 1 || countOf("pypi") != 1 {
+		t.Fatalf("unexpected rescans after discovery: npm=%d pypi=%d", countOf("npm"), countOf("pypi"))
+	}
+	pypiBefore := projectEcoState(t, st, project.ID, "pypi")
+	if pypiBefore.ComponentCount != 1 || pypiBefore.LastSuccessAt == "" {
+		t.Fatalf("discovered pypi state = %+v", pypiBefore)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "requirements.txt")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pypi failure after file removal", func() bool {
+		state := projectEcoState(t, st, project.ID, "pypi")
+		return countOf("pypi") == 2 && state.LastStatus == store.StatusFailed && state.LastError != nil
+	})
+	settle(testInterval)
+	if countOf("npm") != 1 || countOf("pypi") != 2 {
+		t.Fatalf("missing pypi file was rescanned repeatedly: npm=%d pypi=%d", countOf("npm"), countOf("pypi"))
+	}
+	pypiAfter := projectEcoState(t, st, project.ID, "pypi")
+	if pypiAfter.LastSuccessAt != pypiBefore.LastSuccessAt || pypiAfter.ComponentCount != 1 {
+		t.Fatalf("pypi failure lost last success: before=%+v after=%+v", pypiBefore, pypiAfter)
+	}
+	if !hasEcosystem("pypi") {
+		t.Fatal("pypi row was removed instead of marked failed")
+	}
+}
+
 func TestServiceAutoUpdateOnlyForAvailableEcosystems(t *testing.T) {
 	osvDir := t.TempDir()
 	t.Setenv("OSV_DATA_DIR", osvDir)

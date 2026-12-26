@@ -84,6 +84,47 @@ func CreateProject(st *store.Store, in CreateInput) (store.Project, error) {
 	return project, err
 }
 
+// SyncProjectEcosystems detects supported ecosystems in the project directory
+// and attaches any ecosystem that is not recorded yet. Existing ecosystems are
+// left untouched, including ones whose dependency file disappeared, so their
+// last successful results stay available until a scan records the failure.
+func SyncProjectEcosystems(st *store.Store, projectID int64) ([]string, error) {
+	project, err := st.GetProject(projectID)
+	if err != nil {
+		return nil, err
+	}
+	if project == nil {
+		return nil, ErrProjectNotFound
+	}
+	candidates := ecosystem.DetectCandidates(project.Path)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	states, err := st.ListProjectEcosystems(project.ID)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[string]bool, len(states))
+	for _, state := range states {
+		have[state.Ecosystem] = true
+	}
+	added := []string{}
+	for _, candidate := range candidates {
+		if have[candidate.ID] {
+			continue
+		}
+		inserted, err := st.AddProjectEcosystem(project.ID, candidate.ID)
+		if err != nil {
+			return added, err
+		}
+		if inserted {
+			have[candidate.ID] = true
+			added = append(added, candidate.ID)
+		}
+	}
+	return added, nil
+}
+
 type ScanResult struct {
 	Status         string  `json:"status"`
 	ComponentCount int     `json:"component_count"`
@@ -174,6 +215,9 @@ func ScanProject(st *store.Store, projectID int64) (ScanResult, error) {
 	}
 	if project == nil {
 		return ScanResult{}, ErrProjectNotFound
+	}
+	if _, err := SyncProjectEcosystems(st, projectID); err != nil {
+		return ScanResult{}, err
 	}
 	states, err := st.ListProjectEcosystems(projectID)
 	if err != nil {

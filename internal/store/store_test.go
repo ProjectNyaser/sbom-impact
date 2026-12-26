@@ -168,6 +168,32 @@ func TestOpenFreshSchemaShapeAndCreateProject(t *testing.T) {
 	assertForeignKeysClean(t, st)
 }
 
+func TestAddProjectEcosystemIsIdempotentAndChecksProject(t *testing.T) {
+	st := openTestStore(t)
+	project, err := st.CreateProject("p", "E:/Projects/p", []string{"npm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := st.AddProjectEcosystem(project.ID, "pypi")
+	if err != nil || !added {
+		t.Fatalf("add pypi: added=%v err=%v", added, err)
+	}
+	added, err = st.AddProjectEcosystem(project.ID, "pypi")
+	if err != nil || added {
+		t.Fatalf("duplicate add pypi: added=%v err=%v", added, err)
+	}
+	states := ecosystemStates(t, st, project.ID)
+	if len(states) != 2 || states[0].Ecosystem != "npm" || states[1].Ecosystem != "pypi" {
+		t.Fatalf("states after add = %+v", states)
+	}
+	if states[1].LastAttemptAt != "" || states[1].LastStatus != "" {
+		t.Fatalf("new ecosystem should start empty: %+v", states[1])
+	}
+	if _, err := st.AddProjectEcosystem(9999, "npm"); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("unknown project error = %v, want ErrProjectNotFound", err)
+	}
+}
+
 func TestSaveScanPerEcosystemAndAggregateListProjects(t *testing.T) {
 	st := openTestStore(t)
 	project, err := st.CreateProject("mixed", "E:/Projects/mixed", []string{"npm", "pypi"})

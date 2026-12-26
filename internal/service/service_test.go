@@ -90,3 +90,51 @@ func TestCreateProjectAutoDiscoversAllCandidatesAndRejectsDuplicatePath(t *testi
 		t.Fatalf("default-named project = %+v, err=%v", defaultNamed, err)
 	}
 }
+
+func TestSyncProjectEcosystemsAttachesNewEcosystemsOnly(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := openCreateTestStore(t)
+	dir := t.TempDir()
+	writeLockfile(t, dir, "package-lock.json", `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.20"}}}`)
+	project, err := CreateProject(st, CreateInput{Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := findState(t, st, project.ID, "npm")
+
+	writeLockfile(t, dir, "requirements.txt", "flask==3.0.3\n")
+	added, err := SyncProjectEcosystems(st, project.ID)
+	if err != nil || !reflect.DeepEqual(added, []string{"pypi"}) {
+		t.Fatalf("first sync added=%v err=%v, want [pypi]", added, err)
+	}
+	states, err := st.ListProjectEcosystems(project.ID)
+	if err != nil || len(states) != 2 || states[0].Ecosystem != "npm" || states[1].Ecosystem != "pypi" {
+		t.Fatalf("states after sync = %+v err=%v", states, err)
+	}
+	if states[1].LastStatus != "" || states[1].LastAttemptAt != "" {
+		t.Fatalf("new pypi state should be unscanned: %+v", states[1])
+	}
+	afterNpm := findState(t, st, project.ID, "npm")
+	if afterNpm != before {
+		t.Fatalf("existing npm state changed: before=%+v after=%+v", before, afterNpm)
+	}
+
+	added, err = SyncProjectEcosystems(st, project.ID)
+	if err != nil || len(added) != 0 {
+		t.Fatalf("second sync added=%v err=%v, want none", added, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "requirements.txt")); err != nil {
+		t.Fatal(err)
+	}
+	added, err = SyncProjectEcosystems(st, project.ID)
+	if err != nil || len(added) != 0 {
+		t.Fatalf("sync after removal added=%v err=%v, want none", added, err)
+	}
+	states, _ = st.ListProjectEcosystems(project.ID)
+	if len(states) != 2 {
+		t.Fatalf("disappeared ecosystem should stay until scan records it: %+v", states)
+	}
+	if _, err := SyncProjectEcosystems(st, 9999); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("unknown project sync error = %v", err)
+	}
+}

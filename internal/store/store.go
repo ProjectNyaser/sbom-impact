@@ -772,6 +772,32 @@ func (s *Store) ListProjectEcosystems(projectID int64) ([]ProjectEcosystem, erro
 	return items, rows.Err()
 }
 
+// AddProjectEcosystem attaches one ecosystem to an existing project when it is
+// not present yet. It reports whether a new row was inserted.
+func (s *Store) AddProjectEcosystem(projectID int64, ecosystem string) (bool, error) {
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO project_ecosystems (project_id, ecosystem)
+		SELECT id, ? FROM projects WHERE id = ?`, ecosystem, projectID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	var exists int
+	err = s.db.QueryRow("SELECT 1 FROM projects WHERE id = ?", projectID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrProjectNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 // ListProjects returns one summary row per project, aggregating all of its
 // ecosystem scan states and counting its current vulnerability hits.
 func (s *Store) ListProjects() ([]ProjectSummary, error) {

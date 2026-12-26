@@ -173,6 +173,31 @@ func TestScanProjectAggregatesAndContinuesAfterEcosystemFailure(t *testing.T) {
 	}
 }
 
+func TestScanProjectDiscoversNewEcosystemBeforeScanning(t *testing.T) {
+	t.Setenv("OSV_DATA_DIR", t.TempDir())
+	st := openCreateTestStore(t)
+	dir := t.TempDir()
+	writeLockfile(t, dir, "package-lock.json", `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.20"}}}`)
+	project, err := CreateProject(st, CreateInput{Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeLockfile(t, dir, "requirements.txt", "flask==3.0.3\n")
+	res, err := ScanProject(st, project.ID)
+	if err != nil || res.Status != store.StatusSuccess || res.ComponentCount != 2 {
+		t.Fatalf("scan after new ecosystem = %+v, err=%v", res, err)
+	}
+	states, err := st.ListProjectEcosystems(project.ID)
+	if err != nil || len(states) != 2 || states[0].Ecosystem != "npm" || states[1].Ecosystem != "pypi" {
+		t.Fatalf("states after scan = %+v err=%v", states, err)
+	}
+	if states[0].LastStatus != store.StatusSuccess || states[1].LastStatus != store.StatusSuccess ||
+		states[1].ComponentCount != 1 || res.VulnCount != 0 {
+		t.Fatalf("discovered pypi was not scanned: states=%+v res=%+v", states, res)
+	}
+}
+
 func TestScanProjectEcosystemScansOnlyTargetAndFingerprintPerEcosystem(t *testing.T) {
 	t.Setenv("OSV_DATA_DIR", t.TempDir())
 	st := openCreateTestStore(t)

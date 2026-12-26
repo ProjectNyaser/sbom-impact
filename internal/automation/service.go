@@ -167,6 +167,10 @@ func (s *Service) runCycle(ctx context.Context, checkUpdate bool) {
 	if ctx.Err() != nil {
 		return
 	}
+	s.discoverEcosystems(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	s.ensureUsedEcosystems(ctx)
 	if ctx.Err() != nil {
 		return
@@ -175,6 +179,33 @@ func (s *Service) runCycle(ctx context.Context, checkUpdate bool) {
 	if ctx.Err() == nil {
 		s.clearLastErrorIfUnchanged(startErrSeq)
 		s.notify()
+	}
+}
+
+// discoverEcosystems re-checks each project directory and attaches supported
+// ecosystems that appeared since the project was added. Existing rows are
+// kept even when their dependency file disappears; reconcile then records the
+// failed scan while preserving their last successful results.
+func (s *Service) discoverEcosystems(ctx context.Context) {
+	projects, err := s.st.ListProjects()
+	if err != nil {
+		s.opts.Logf("automation: list projects for ecosystem discovery: %v", err)
+		s.recordError(err.Error())
+		return
+	}
+	for _, p := range projects {
+		if ctx.Err() != nil {
+			return
+		}
+		added, err := service.SyncProjectEcosystems(s.st, p.ID)
+		if err != nil {
+			s.opts.Logf("automation: discover ecosystems for project %d (%s): %v", p.ID, p.Name, err)
+			s.recordError(err.Error())
+			continue
+		}
+		if len(added) > 0 {
+			s.opts.Logf("automation: project %d (%s) discovered ecosystems %v", p.ID, p.Name, added)
+		}
 	}
 }
 
